@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -220,11 +221,20 @@ func setPath(m map[string]any, path string, val any) error {
 		if s == "" {
 			return fmt.Errorf("empty path segment")
 		}
+		// A key set both as a value and as a parent of other keys is ambiguous,
+		// and map order would otherwise decide the result.
+		old, exists := m[s]
 		if i == len(segs)-1 {
+			if exists {
+				return fmt.Errorf("conflicts with another argument at %q", s)
+			}
 			m[s] = val
 			return nil
 		}
-		next, ok := m[s].(map[string]any)
+		next, ok := old.(map[string]any)
+		if exists && !ok {
+			return fmt.Errorf("conflicts with another argument at %q", s)
+		}
 		if !ok {
 			next = map[string]any{}
 			m[s] = next
@@ -234,10 +244,17 @@ func setPath(m map[string]any, path string, val any) error {
 	return nil
 }
 
-// coerce parses a spec arg to the most specific JSON type: int, then bool, then
-// float, else string (matching the anthropic provider's rule, so "1" stays
-// numeric while "true" becomes a bool).
+// coerce parses a spec arg to the most specific JSON type: a JSON array or
+// object passes through as parsed JSON, then int, then bool, then float, else
+// string (matching the anthropic provider's rule, so "1" stays numeric while
+// "true" becomes a bool).
 func coerce(s string) any {
+	if t := strings.TrimSpace(s); strings.HasPrefix(t, "[") || strings.HasPrefix(t, "{") {
+		var v any
+		if json.Unmarshal([]byte(t), &v) == nil {
+			return v
+		}
+	}
 	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return i
 	}
@@ -462,36 +479,48 @@ func userMessage(text string, atts []llm.Attachment) map[string]any {
 	return map[string]any{"role": "user", "content": parts}
 }
 
-// post sends one request and returns the raw response, retrying transient
-// failures (429 / 5xx / network) with bounded backoff.
+// post sends one Chat Completions request.
 func (p *provider) post(ctx context.Context, body map[string]any) (*http.Response, error) {
+	return postJSON(ctx, p.http, p.baseURL+"/chat/completions", p.apiKey, body)
+}
+
+// postJSON sends one JSON request and returns the raw response, retrying
+// transient failures (429 / 5xx / network) with bounded backoff. Chat and
+// Responses share it.
+func postJSON(ctx context.Context, client *http.Client, endpoint, apiKey string, body map[string]any) (*http.Response, error) {
 	blob, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
 	var lastErr error
+	var hint time.Duration // Retry-After from the previous attempt, capped
 	for attempt := range maxRetries {
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-time.After(retryDelay(attempt)):
+			case <-time.After(max(retryDelay(attempt), hint)):
 			}
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/chat/completions", bytes.NewReader(blob))
+		hint = 0
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(blob))
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("content-type", "application/json")
-		if p.apiKey != "" {
-			req.Header.Set("authorization", "Bearer "+p.apiKey)
+		if body["stream"] == true {
+			req.Header.Set("accept", "text/event-stream")
 		}
-		resp, err := p.http.Do(req)
+		if apiKey != "" {
+			req.Header.Set("authorization", "Bearer "+apiKey)
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			lastErr = err
 			continue
 		}
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			hint = retryAfter(resp.Header, time.Now())
 			lastErr = httpError(resp)
 			resp.Body.Close()
 			continue
@@ -508,9 +537,51 @@ func (p *provider) post(ctx context.Context, body map[string]any) (*http.Respons
 
 const maxRetries = 3
 
+// maxRetryAfter caps a server Retry-After so one response cannot stall a call.
+// The Anthropic path (anthropic-sdk-go) applies no cap to the server value; 30s
+// is this package's bound.
+const maxRetryAfter = 30 * time.Second
+
 func retryDelay(attempt int) time.Duration {
 	return time.Duration(1<<attempt) * time.Second
 }
+
+// retryAfter reads a Retry-After header as delta-seconds or an HTTP-date. It
+// returns 0 when the header is absent, invalid, zero, negative, or already past,
+// so the caller falls back to retryDelay. A valid value is capped at
+// maxRetryAfter.
+func retryAfter(h http.Header, now time.Time) time.Duration {
+	v := strings.TrimSpace(h.Get("Retry-After"))
+	if v == "" {
+		return 0
+	}
+	var d time.Duration
+	if secs, err := strconv.ParseFloat(v, 64); err == nil {
+		switch {
+		case math.IsNaN(secs):
+			return 0
+		case secs >= maxRetryAfter.Seconds():
+			d = maxRetryAfter // also covers +Inf and very large values
+		default:
+			d = time.Duration(secs * float64(time.Second))
+		}
+	} else if t, err := http.ParseTime(v); err == nil {
+		d = t.Sub(now)
+	}
+	if d <= 0 {
+		return 0
+	}
+	return min(d, maxRetryAfter)
+}
+
+// httpStatusError is a non-2xx response. Code is the structured error.code,
+// so callers match on it rather than on the message text.
+type httpStatusError struct {
+	Code string
+	text string
+}
+
+func (e *httpStatusError) Error() string { return e.text }
 
 // httpError renders a failed response, preferring the standard error envelope
 // ({"error":{"message":…}}) but falling back to a body snippet — third-party
@@ -519,19 +590,23 @@ func httpError(resp *http.Response) error {
 	blob, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
 	var env struct {
 		Error struct {
-			Message string `json:"message"`
-			Type    string `json:"type"`
-			Code    any    `json:"code"`
+			Message string          `json:"message"`
+			Type    string          `json:"type"`
+			Code    json.RawMessage `json:"code"`
 		} `json:"error"`
 	}
-	if err := json.Unmarshal(blob, &env); err == nil && env.Error.Message != "" {
-		return fmt.Errorf("openai %s: %s", resp.Status, env.Error.Message)
+	code := ""
+	if err := json.Unmarshal(blob, &env); err == nil {
+		code = rawJSONScalar(env.Error.Code)
+		if env.Error.Message != "" {
+			return &httpStatusError{Code: code, text: fmt.Sprintf("openai %s: %s", resp.Status, env.Error.Message)}
+		}
 	}
 	snippet := strings.TrimSpace(string(blob))
 	if snippet == "" {
-		return fmt.Errorf("openai %s", resp.Status)
+		return &httpStatusError{Code: code, text: fmt.Sprintf("openai %s", resp.Status)}
 	}
-	return fmt.Errorf("openai %s: %s", resp.Status, snippet)
+	return &httpStatusError{Code: code, text: fmt.Sprintf("openai %s: %s", resp.Status, snippet)}
 }
 
 // --- response --------------------------------------------------------------

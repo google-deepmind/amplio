@@ -1,0 +1,42 @@
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_fixture","object":"response","created_at":0,"model":"MiniMax-M4","status":"in_progress","output":[],"output_text":null,"usage":null,"error":null,"incomplete_details":null,"instructions":null,"metadata":{},"tools":[{"type":"function","name":"get_weather","description":"Current weather for a city.","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]},"strict":false}],"tool_choice":"auto","temperature":1,"top_p":0.95,"text":{"format":{"type":"text"}},"reasoning":{"effort":"max","summary":null},"max_output_tokens":1536,"max_tool_calls":null,"parallel_tool_calls":true,"previous_response_id":null,"conversation":null,"store":false,"service_tier":null,"safety_identifier":null,"truncation":"disabled"}}
+
+event: response.in_progress
+data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_fixture","object":"response","created_at":0,"model":"MiniMax-M4","status":"in_progress","output":[],"output_text":null,"usage":null,"error":null,"incomplete_details":null,"instructions":null,"metadata":{},"tools":[{"type":"function","name":"get_weather","description":"Current weather for a city.","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]},"strict":false}],"tool_choice":"auto","temperature":1,"top_p":0.95,"text":{"format":{"type":"text"}},"reasoning":{"effort":"max","summary":null},"max_output_tokens":1536,"max_tool_calls":null,"parallel_tool_calls":true,"previous_response_id":null,"conversation":null,"store":false,"service_tier":null,"safety_identifier":null,"truncation":"disabled"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":2,"item":{"content":[],"id":"rs_fixture","type":"reasoning","status":"in_progress","summary":[]},"output_index":0}
+
+event: response.content_part.added
+data: {"type":"response.content_part.added","sequence_number":3,"part":{"type":"reasoning_text","text":""},"output_index":0,"content_index":0,"item_id":"rs_fixture"}
+
+event: response.reasoning_text.delta
+data: {"type":"response.reasoning_text.delta","sequence_number":4,"output_index":0,"content_index":0,"item_id":"rs_fixture","delta":"We need call"}
+
+event: response.reasoning_text.delta
+data: {"type":"response.reasoning_text.delta","sequence_number":5,"output_index":0,"content_index":0,"item_id":"rs_fixture","delta":" tool."}
+
+event: response.reasoning_text.done
+data: {"type":"response.reasoning_text.done","sequence_number":6,"output_index":0,"content_index":0,"item_id":"rs_fixture","text":"We need call tool."}
+
+event: response.content_part.done
+data: {"type":"response.content_part.done","sequence_number":7,"part":{"type":"reasoning_text","text":"We need call tool."},"output_index":0,"content_index":0,"item_id":"rs_fixture"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":8,"item":{"status":"completed","summary":[],"content":[{"type":"reasoning_text","text":"We need call tool."}],"encrypted_content":"fixture-reasoning","id":"rs_fixture","type":"reasoning"},"output_index":0}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":9,"item":{"name":"get_weather","arguments":"","id":"fc_fixture","type":"function_call","status":"in_progress","call_id":"call_fixture"},"output_index":1}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":10,"output_index":1,"item_id":"fc_fixture","delta":"{\"city\": \"Tokyo\"}"}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","sequence_number":11,"output_index":1,"item_id":"fc_fixture","name":"get_weather","arguments":"{\"city\": \"Tokyo\"}"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":12,"item":{"name":"get_weather","arguments":"{\"city\": \"Tokyo\"}","id":"fc_fixture","type":"function_call","status":"completed","call_id":"call_fixture"},"output_index":1}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":13,"response":{"id":"resp_fixture","object":"response","created_at":0,"model":"MiniMax-M4","status":"completed","output":[{"id":"rs_fixture","type":"reasoning","status":"completed","summary":[],"content":[{"type":"reasoning_text","text":"We need call tool."}],"encrypted_content":"fixture-reasoning"},{"id":"fc_fixture","type":"function_call","status":"completed","call_id":"call_fixture","name":"get_weather","arguments":"{\"city\": \"Tokyo\"}"}],"output_text":null,"usage":{"input_tokens":436,"output_tokens":34,"total_tokens":470,"input_tokens_details":{"cached_tokens":184},"output_tokens_details":{"reasoning_tokens":7}},"error":null,"incomplete_details":null,"instructions":null,"metadata":{},"tools":[{"type":"function","name":"get_weather","description":"Current weather for a city.","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]},"strict":false}],"tool_choice":"auto","temperature":1,"top_p":0.95,"text":{"format":{"type":"text"}},"reasoning":{"effort":"max","summary":null},"max_output_tokens":1536,"max_tool_calls":null,"parallel_tool_calls":true,"previous_response_id":null,"conversation":null,"store":false,"service_tier":null,"safety_identifier":null,"truncation":"disabled"}}
+
