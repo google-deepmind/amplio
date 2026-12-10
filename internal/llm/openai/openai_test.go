@@ -19,14 +19,18 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/HugoSmits86/nativewebp"
 
@@ -458,6 +462,37 @@ func TestStream_Tolerances(t *testing.T) {
 		sse: ": ping\n: OPENROUTER PROCESSING\n\nevent: message\r\n" +
 			`data: {"choices":[{"delta":{"content":"hi"}}]}` + "\n\n" +
 			": keep-alive\ndata: [DONE]\n",
+		check: func(t *testing.T, r *llm.Response) {
+			if r.Content != "hi" {
+				t.Errorf("content = %q, want hi", r.Content)
+			}
+		},
+	}, {
+		// One event may span several data: lines; they are joined with a newline
+		// and decoded once, at the blank line that ends the event.
+		name: "payload split across data lines is one event",
+		sse: "data: {\"choices\":[{\"delta\":\n" +
+			`data: {"content":"hi"}}]}` + "\n\n" +
+			"data: [DONE]\n",
+		check: func(t *testing.T, r *llm.Response) {
+			if r.Content != "hi" {
+				t.Errorf("content = %q, want hi", r.Content)
+			}
+		},
+	}, {
+		// A malformed line with no blank line after it costs only its own event.
+		name: "malformed line does not swallow the next event",
+		sse:  "data: {bad\n" + `data: {"choices":[{"delta":{"content":"ok"}}]}` + "\n\n",
+		check: func(t *testing.T, r *llm.Response) {
+			if r.Content != "ok" {
+				t.Errorf("content = %q, want ok", r.Content)
+			}
+		},
+	}, {
+		// A truncated final event is dropped, not decoded in part.
+		name: "truncated final event at EOF is dropped",
+		sse: `data: {"choices":[{"delta":{"content":"hi"}}]}` + "\n\n" +
+			`data: {"choices":[{"delta":{"content":" lo`,
 		check: func(t *testing.T, r *llm.Response) {
 			if r.Content != "hi" {
 				t.Errorf("content = %q, want hi", r.Content)
@@ -1040,5 +1075,190 @@ data: [DONE]
 	}
 	if provider["opaque"] != "stream-extra" {
 		t.Fatalf("stream message extra_content = %#v, want opaque=stream-extra", provider)
+	}
+}
+
+// Query args nest by dotted path. A JSON array or object value passes through
+// as structured JSON, so OpenRouter's provider.order reaches the wire as an
+// array. A key that is both a value and a parent is rejected in either order.
+func TestExpandArgs_StructuredValuesAndConflicts(t *testing.T) {
+	got, err := expandArgs(url.Values{
+		"provider.order":           {`["Meta"]`},
+		"provider.allow_fallbacks": {"false"},
+		"reasoning.effort":         {"low"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsEqual(t, "expanded args", got, map[string]any{
+		"provider":  map[string]any{"order": []any{"Meta"}, "allow_fallbacks": false},
+		"reasoning": map[string]any{"effort": "low"},
+	})
+	for _, args := range []url.Values{
+		{"reasoning": {"x"}, "reasoning.effort": {"low"}},
+		{"reasoning.effort": {"low"}, "reasoning": {"x"}},
+	} {
+		if _, err := expandArgs(args); err == nil {
+			t.Errorf("%v: want a conflict error", args)
+		}
+	}
+}
+
+// retryAfter parses the header in both forms against a fixed clock, and the
+// cap and invalid cases return 0 so the caller uses the normal backoff.
+func TestRetryAfterParse(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	future := func(d time.Duration) string { return now.Add(d).Format(http.TimeFormat) }
+	cases := []struct {
+		name, value string
+		want        time.Duration
+	}{
+		{"absent", "", 0},
+		{"delta seconds", "1", time.Second},
+		{"fractional seconds", "1.5", 1500 * time.Millisecond},
+		{"http date in future", future(10 * time.Second), 10 * time.Second},
+		{"value above cap", "120", maxRetryAfter},
+		{"http date far in future", future(time.Hour), maxRetryAfter},
+		{"infinite seconds", "Inf", maxRetryAfter},
+		{"invalid text", "soon", 0},
+		{"not a number", "NaN", 0},
+		{"zero", "0", 0},
+		{"negative", "-5", 0},
+		{"http date in past", now.Add(-time.Minute).Format(http.TimeFormat), 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := http.Header{}
+			if c.value != "" {
+				h.Set("Retry-After", c.value)
+			}
+			if got := retryAfter(h, now); got != c.want {
+				t.Errorf("retryAfter(%q) = %v, want %v", c.value, got, c.want)
+			}
+		})
+	}
+}
+
+// retryReply scripts one response for retryServer.
+func retryReply(code int, retryAfterValue string) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		if retryAfterValue != "" {
+			w.Header().Set("Retry-After", retryAfterValue)
+		}
+		w.WriteHeader(code)
+		io.WriteString(w, `{"error":{"message":"scripted"}}`)
+	}
+}
+
+// retryServer answers requests with the scripted replies in order, repeating
+// the last one, and counts attempts.
+func retryServer(t *testing.T, replies ...func(http.ResponseWriter)) (string, *atomic.Int32) {
+	t.Helper()
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		i := min(int(n.Add(1))-1, len(replies)-1)
+		replies[i](w)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, &n
+}
+
+// Integration through the shared postJSON retry loop, against a real HTTP server.
+
+func TestPostJSONHonorsRetryAfterDeltaSeconds(t *testing.T) {
+	// 1s is below the 2s backoff, so the backoff floor governs.
+	u, n := retryServer(t, retryReply(429, "1"), retryReply(200, ""))
+	start := time.Now()
+	resp, err := postJSON(context.Background(), http.DefaultClient, u, "", map[string]any{"model": "m"})
+	if err != nil {
+		t.Fatalf("postJSON: %v", err)
+	}
+	resp.Body.Close()
+	if got := n.Load(); got != 2 {
+		t.Errorf("attempts = %d, want 2", got)
+	}
+	if elapsed := time.Since(start); elapsed < time.Second {
+		t.Errorf("elapsed %v, want >= 1s", elapsed)
+	}
+}
+
+func TestPostJSONHonorsRetryAfterAboveBackoff(t *testing.T) {
+	// 3s is above the 2s backoff, so the server value is what the retry waits for.
+	u, n := retryServer(t, retryReply(429, "3"), retryReply(200, ""))
+	start := time.Now()
+	resp, err := postJSON(context.Background(), http.DefaultClient, u, "", map[string]any{"model": "m"})
+	if err != nil {
+		t.Fatalf("postJSON: %v", err)
+	}
+	resp.Body.Close()
+	if got := n.Load(); got != 2 {
+		t.Errorf("attempts = %d, want 2", got)
+	}
+	if elapsed := time.Since(start); elapsed < 3*time.Second {
+		t.Errorf("elapsed %v, want >= 3s (server value)", elapsed)
+	}
+}
+
+func TestPostJSONHonorsRetryAfterHTTPDate(t *testing.T) {
+	when := time.Now().Add(3 * time.Second).UTC().Format(http.TimeFormat)
+	u, n := retryServer(t, retryReply(429, when), retryReply(200, ""))
+	start := time.Now()
+	resp, err := postJSON(context.Background(), http.DefaultClient, u, "", map[string]any{"model": "m"})
+	if err != nil {
+		t.Fatalf("postJSON: %v", err)
+	}
+	resp.Body.Close()
+	if got := n.Load(); got != 2 {
+		t.Errorf("attempts = %d, want 2", got)
+	}
+	if elapsed := time.Since(start); elapsed < 2*time.Second || elapsed > 6*time.Second {
+		t.Errorf("elapsed %v, want about the HTTP-date delay (>= backoff floor, not stuck)", elapsed)
+	}
+}
+
+func TestPostJSONInvalidRetryAfterFallsBackToBackoff(t *testing.T) {
+	u, n := retryServer(t, retryReply(429, "soon"), retryReply(200, ""))
+	start := time.Now()
+	resp, err := postJSON(context.Background(), http.DefaultClient, u, "", map[string]any{"model": "m"})
+	if err != nil {
+		t.Fatalf("postJSON: %v", err)
+	}
+	resp.Body.Close()
+	if got := n.Load(); got != 2 {
+		t.Errorf("attempts = %d, want 2", got)
+	}
+	if elapsed := time.Since(start); elapsed < 2*time.Second || elapsed > 4*time.Second {
+		t.Errorf("elapsed %v, want the 2s fixed backoff", elapsed)
+	}
+}
+
+func TestPostJSONBadRequestWithRetryAfterIsNotRetried(t *testing.T) {
+	u, n := retryServer(t, retryReply(400, "1"), retryReply(200, ""))
+	start := time.Now()
+	resp, err := postJSON(context.Background(), http.DefaultClient, u, "", map[string]any{"model": "m"})
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("want an error for 400")
+	}
+	if got := n.Load(); got != 1 {
+		t.Errorf("attempts = %d, want 1 (4xx is not retried)", got)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("elapsed %v, want an immediate return", elapsed)
+	}
+}
+
+// A long Retry-After must not hold the call past its context.
+func TestPostJSONRetryAfterWaitIsCancellable(t *testing.T) {
+	u, _ := retryServer(t, retryReply(429, "30"))
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := postJSON(ctx, http.DefaultClient, u, "", map[string]any{"model": "m"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context deadline exceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("elapsed %v: the wait did not abort on context cancel", elapsed)
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 
 	"amplio/internal/llm"
@@ -230,11 +231,17 @@ func (a *accumulator) response() *llm.Response {
 
 // --- SSE -------------------------------------------------------------------
 
-// sseFrames yields the payload of each `data:` line, skipping blanks, comment
-// keep-alives (": ping") and any other field (event:, id:, retry:). It stops at
+// sseReader yields the payload of each SSE event, skipping comment keep-alives
+// (": ping") and any field other than data (event:, id:, retry:). It stops at
 // the [DONE] sentinel — whose absence is also fine, since EOF ends the stream.
+//
+// An event is its data: lines joined with newlines. It ends at a blank line, at
+// EOF, or as soon as the lines held so far are complete JSON: a server that omits
+// the blank line still gets one event per line, while a payload split across
+// lines is decoded whole.
 type sseReader struct {
 	sc   *bufio.Scanner
+	data []string // data lines of the event being read
 	done bool
 }
 
@@ -244,32 +251,72 @@ func newSSEReader(r io.Reader) *sseReader {
 	return &sseReader{sc: sc}
 }
 
-// next returns the next data payload, or ok=false at end of stream.
+// next returns the next event's payload, or ok=false at end of stream. A
+// truncated event fails to decode in the frame parser and is dropped there.
 func (s *sseReader) next() (payload string, ok bool) {
-	if s.done {
-		return "", false
-	}
-	for s.sc.Scan() {
+	for !s.done && s.sc.Scan() {
 		line := strings.TrimRight(s.sc.Text(), "\r")
-		if line == "" || strings.HasPrefix(line, ":") {
-			continue // blank separator or comment keep-alive
+		switch {
+		case line == "": // blank line ends the event
+			if p, ok := s.take(); ok {
+				return p, true
+			}
+		case strings.HasPrefix(line, ":"):
+			// comment keep-alive
+		default:
+			v, found := strings.CutPrefix(line, "data:")
+			if !found {
+				continue // event:/id:/retry: — nothing we need
+			}
+			v = strings.TrimPrefix(v, " ")
+			// A line that is complete on its own, or the sentinel, starts a new
+			// event: it cannot continue a split payload. Pending lines are
+			// dispatched first (a malformed one is dropped by the frame parser).
+			if len(s.data) > 0 && (json.Valid([]byte(v)) || v == "[DONE]" || json.Valid([]byte(strings.Join(s.data, "\n")))) {
+				prev := s.data
+				s.data = []string{v}
+				if p, ok := s.dispatch(prev); ok {
+					return p, true
+				}
+				if s.done {
+					return "", false
+				}
+				continue
+			}
+			s.data = append(s.data, v)
 		}
-		data, found := strings.CutPrefix(line, "data:")
-		if !found {
-			continue // event:/id:/retry: — nothing we need
-		}
-		data = strings.TrimSpace(data)
-		if data == "[DONE]" {
-			s.done = true
+		if s.done {
 			return "", false
 		}
-		if data == "" {
-			continue
-		}
-		return data, true
+	}
+	if p, ok := s.take(); ok { // EOF ends an unterminated event
+		return p, true
 	}
 	s.done = true
 	return "", false
+}
+
+// take dispatches the pending event and clears it.
+func (s *sseReader) take() (string, bool) {
+	data := s.data
+	s.data = nil
+	return s.dispatch(data)
+}
+
+// dispatch returns an event's joined payload. The [DONE] sentinel ends the stream.
+func (s *sseReader) dispatch(data []string) (string, bool) {
+	if len(data) == 0 {
+		return "", false
+	}
+	payload := strings.TrimSpace(strings.Join(data, "\n"))
+	switch payload {
+	case "":
+		return "", false
+	case "[DONE]":
+		s.done = true
+		return "", false
+	}
+	return payload, true
 }
 
 func (s *sseReader) err() error { return s.sc.Err() }
@@ -284,18 +331,25 @@ type stream struct {
 	err     error
 }
 
+// checkSSE rejects a reply that is not an event stream. A server that ignores
+// stream:true and answers with JSON would otherwise look like an empty stream.
+func checkSSE(resp *http.Response) error {
+	ct := resp.Header.Get("content-type")
+	if ct == "" || strings.Contains(ct, "event-stream") {
+		return nil
+	}
+	defer resp.Body.Close()
+	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<10))
+	return fmt.Errorf("openai stream: server replied %s, not an SSE stream: %s", ct, strings.TrimSpace(string(snippet)))
+}
+
 func (p *provider) Stream(ctx context.Context, req llm.Request) (llm.Stream, error) {
 	resp, err := p.post(ctx, p.buildBody(req, true))
 	if err != nil {
 		return nil, err
 	}
-	// A server that ignores stream:true and answers with JSON would otherwise
-	// look like an empty stream; fail loudly instead.
-	if ct := resp.Header.Get("content-type"); ct != "" && !strings.Contains(ct, "event-stream") {
-		defer resp.Body.Close()
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<10))
-		return nil, fmt.Errorf("openai stream: server replied %s, not an SSE stream: %s",
-			ct, strings.TrimSpace(string(snippet)))
+	if err := checkSSE(resp); err != nil {
+		return nil, err
 	}
 	return &stream{
 		body: resp.Body,
