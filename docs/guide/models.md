@@ -49,6 +49,7 @@ typed.
 | `vertex-gemini` | Gemini on Vertex AI (`google.golang.org/genai`)  | ADC + `VERTEXAI_PROJECT`/`VERTEXAI_LOCATION` |
 | `gemini`        | Gemini Developer API (`genai`)                   | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`); no GCP |
 | `openai`        | **any** OpenAI-compatible `/v1/chat/completions` | `OPENAI_API_KEY` (or `{api_key_env=…}`); none for a local server |
+| `openai-responses` | OpenAI-compatible `/v1/responses` | `OPENAI_API_KEY` (or `{api_key_env=…}`); none for a local server |
 | `subprocess`    | out-of-process bridge over a unix socket         | whatever the bridge needs    |
 
 All providers default to `MaxTokens` (output cap) **65536**. The Claude provider
@@ -251,6 +252,46 @@ AMPLIO_OPENAI_TEST_PROFILE=litellm \
 It exercises a plain call, parallel tool calls over a live stream, and a
 tool-result round trip — the three shapes where servers actually diverge. If it
 passes, capture its SSE and add it to `testdata/` so the dialect stays pinned.
+
+## OpenAI Responses (`openai-responses:`)
+
+Use `openai-responses:` for an endpoint that implements `POST /v1/responses`.
+The `openai:` prefix uses Chat Completions.
+
+```
+openai-responses:gpt-5.6?reasoning.effort=high
+openai-responses{base_url=https://api.minimax.io/v1&api_key_env=MINIMAX_API_KEY}:MiniMax-M4?reasoning.effort=max
+```
+
+| Client arg | Default | Meaning |
+| --- | --- | --- |
+| `base_url` | `$OPENAI_BASE_URL` or `https://api.openai.com/v1` | Base URL, before `/responses` |
+| `api_key_env` | `OPENAI_API_KEY` | Environment variable holding the bearer key |
+| `profile` | `openai` for the hosted URL, otherwise `generic` | Same profile names as `openai:` |
+| `webp` | `true` for `openai` and `vllm` profiles | Send WebP images directly. Other profiles convert them to PNG |
+| `tool_strict` | `false` | Request strict function schema validation |
+| `max_tokens` | `65536` | Output cap, sent as `max_output_tokens` |
+
+Set the output cap with `max_tokens` in the client block. `max_output_tokens`
+in the query is rejected. Other model options, such as `reasoning.effort`, go in
+the query. Effort values depend on the model.
+
+Requests are stateless: `store` is false, and each turn sends the full
+conversation. Reasoning the model returns is saved with the session and sent
+back on later turns, but only to the same endpoint, model, and `api_key_env`
+name it came from. If any of those changes, the saved reasoning is left out and
+the conversation continues from its visible history. No key value is stored.
+
+If the server rejects saved reasoning with `invalid_encrypted_content` before
+any output, the request is sent once more without it. Reasoning from earlier
+turns in that conversation is not sent again; the resent turn's reasoning is.
+A rate-limit, overload, or server error reported inside the stream before any output
+is retried once.
+
+`store=true`, `previous_response_id`, and background execution are rejected.
+
+For tool use with `gpt-6-luna`, use `openai-responses:`. On `openai:`, function
+tools need `reasoning_effort=none`; the server enforces this.
 
 ## Bridges
 

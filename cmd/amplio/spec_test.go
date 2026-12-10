@@ -105,6 +105,41 @@ func TestCreateProvider_QueryGoesToTheModel(t *testing.T) {
 	// not have arrived here at all.
 }
 
+func TestCreateProvider_Responses(t *testing.T) {
+	const result = `{"status":"completed","output":[]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Limit  *int `json:"max_output_tokens"`
+			Stream bool `json:"stream"`
+			Tools  []struct {
+				Strict bool `json:"strict"`
+			} `json:"tools"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if body.Limit == nil || *body.Limit != 8 || !body.Stream || len(body.Tools) != 1 || !body.Tools[0].Strict {
+			t.Errorf("request = %+v", body)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: " + `{"type":"response.completed","response":` + result + "}\n\n"))
+	}))
+	defer srv.Close()
+
+	p, err := createProvider("openai-responses{base_url=" + srv.URL + "&tool_strict=true&max_tokens=8}:m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.MaxTokens() != 8 {
+		t.Errorf("provider cap = %d, want 8", p.MaxTokens())
+	}
+	if _, err := p.Call(t.Context(), llm.Request{Tools: []llm.ToolDef{{Name: "lookup"}}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCreateProvider_Errors(t *testing.T) {
 	tests := []struct {
 		name string
@@ -116,6 +151,7 @@ func TestCreateProvider_Errors(t *testing.T) {
 		{"empty model", "openai:?a=b", "empty model"},
 		{"unterminated block", "openai{base_url=x:gpt-5", "unterminated"},
 		{"block on an unknown provider still reports the provider", "nope{a=b}:m", "unknown LLM provider"},
+		{"Responses rejects a Chat-only client option", "openai-responses{stream_usage=true}:m", "unknown client arg"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

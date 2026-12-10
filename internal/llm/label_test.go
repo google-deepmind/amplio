@@ -139,3 +139,16 @@ func TestShortLabel_Bridge(t *testing.T) {
 		}
 	}
 }
+
+// reasoning.effort is the OpenAI spelling of effort. It must label both OpenAI
+// protocols alike, not only the Responses one.
+func TestShortLabel_OpenAIReasoningEffort(t *testing.T) {
+	for _, spec := range []string{
+		"openai:gpt-6-luna?reasoning.effort=high",
+		"openai-responses:gpt-6-luna?reasoning.effort=high",
+	} {
+		if got, want := ShortLabel(spec), "gpt-6-luna · high"; got != want {
+			t.Errorf("ShortLabel(%q) = %q, want %q", spec, got, want)
+		}
+	}
+}

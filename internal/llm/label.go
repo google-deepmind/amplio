@@ -140,7 +140,7 @@ func ShortLabel(spec string) string {
 				model = m
 			}
 		}
-	case "openai":
+	case "openai", "openai-responses": // Both OpenAI protocols use the same endpoint facet.
 		// One provider fronts the whole OpenAI-compatible ecosystem, so the server
 		// is often the only thing distinguishing two entries (a local ollama from a
 		// proxy from the hosted API). Host, including port, since ports are exactly
@@ -162,7 +162,7 @@ func ShortLabel(spec string) string {
 // thinking_level is Gemini's spelling of the same idea (minimal/low/medium/
 // high). It earns a place here for the same reason as the others: two menu rows
 // differing only in how hard the model thinks are otherwise identical chips.
-var effortLevelKeys = []string{"output_config.effort", "reasoning_effort", "effort", "thinking_level"}
+var effortLevelKeys = []string{"output_config.effort", "reasoning.effort", "reasoning_effort", "effort", "thinking_level"}
 
 func effortOf(args url.Values) string {
 	for _, k := range effortLevelKeys {
