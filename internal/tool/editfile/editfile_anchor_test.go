@@ -243,6 +243,28 @@ func TestAnchor_TwoInsertsSamePositionOverlap(t *testing.T) {
 	}
 }
 
+// An insert and a replace starting at the same offset don't overlap, and the
+// result must not depend on the order they were sent in.
+func TestAnchor_InsertAndReplaceSameStartOrderIndependent(t *testing.T) {
+	src := "a\nb\nc\n"
+	a := anchorsOf(src)
+	insert := fmt.Sprintf(`{"kind":"insert_before","at_from":"#%s","new_text":"X"}`, a[1])
+	replace := fmt.Sprintf(`{"kind":"replace","at_from":"#%s","new_text":"B"}`, a[1])
+	want := "a\nX\nB\nc\n"
+	for name, edits := range map[string]string{
+		"insert first":  "[" + insert + "," + replace + "]",
+		"replace first": "[" + replace + "," + insert + "]",
+	} {
+		res, got := runEdits(t, src, edits)
+		if strings.HasPrefix(res, "Error:") {
+			t.Fatalf("%s: %s", name, res)
+		}
+		if got != want {
+			t.Errorf("%s: got %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestAnchor_EditAgainstEmptyFileTargetNotFound(t *testing.T) {
 	res, _ := runEdits(t, "", `[{"kind":"replace","at_from":"#000000","new_text":"X"}]`)
 	wantErrPrefix(t, res, "target_not_found")

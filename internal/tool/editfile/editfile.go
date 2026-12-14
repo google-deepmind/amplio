@@ -834,9 +834,16 @@ func badSentinelResult(i int, kind string) *tool.Result {
 		fmt.Sprintf("edit #%d: %s with sentinel anchor #BOF/#EOF — sentinels are only legal in insert_before/insert_after.", i+1, kind))
 }
 
+// sortByStartDesc orders edits for bottom-up application. At an equal start,
+// the wider range goes first: a zero-width insert at offset X and a replace of
+// [X, Y) don't overlap, but splicing the insert first would shift the bytes
+// the replace still addresses by their original offsets.
 func sortByStartDesc(edits []resolvedEdit) {
+	after := func(a, b resolvedEdit) bool {
+		return a.start > b.start || (a.start == b.start && a.end > b.end)
+	}
 	for i := 1; i < len(edits); i++ {
-		for j := i; j > 0 && edits[j].start > edits[j-1].start; j-- {
+		for j := i; j > 0 && after(edits[j], edits[j-1]); j-- {
 			edits[j], edits[j-1] = edits[j-1], edits[j]
 		}
 	}
