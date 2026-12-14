@@ -51,10 +51,12 @@ typed.
 | `openai`        | **any** OpenAI-compatible `/v1/chat/completions` | `OPENAI_API_KEY` (or `{api_key_env=…}`); none for a local server |
 | `subprocess`    | out-of-process bridge over a unix socket         | whatever the bridge needs    |
 
-All providers default to `MaxTokens` (output cap) **65536**. The Claude provider
+All providers default to `MaxTokens` (output cap) **65536**; raise it with
+`{max_tokens=…}`. The Claude provider
 always streams under the hood (even for blocking `Call`s) because Anthropic
 rejects non-streaming requests whose `max_tokens` could exceed the 10-minute
-limit.
+limit. The Gemini provider follows Vertex's `CONTINUATION` segments, so a long
+response can run past one segment's limit, up to `max_tokens`.
 
 Images a session has viewed stay in its context, and the whole context is resent
 every turn. Every image is downscaled when it arrives to at most 2000 px on its

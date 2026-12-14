@@ -57,6 +57,8 @@ func TestIsOutputLimitStopReason(t *testing.T) {
 		{"max_tokens", true},
 		{"MAX_TOKENS", true},
 		{" Max_Tokens ", true},
+		{"CONTINUATION", true},
+		{"continuation", true},
 		{"stop", false},
 		{"end_turn", false},
 		{"tool_calls", false},

@@ -159,10 +159,12 @@ type Refusal struct {
 // IsOutputLimitStopReason reports whether a provider explicitly says the
 // generation ended because it exhausted its output-token budget. Providers use
 // different labels for the same condition: OpenAI-compatible APIs use
-// "length", while Anthropic and Gemini use max_tokens / MAX_TOKENS.
+// "length", Anthropic and Gemini use max_tokens / MAX_TOKENS, and a residual
+// Gemini "CONTINUATION" (e.g. if the server omitted a continuationToken) also
+// means the response was cut off at a per-request output limit.
 func IsOutputLimitStopReason(reason string) bool {
 	switch strings.ToLower(strings.TrimSpace(reason)) {
-	case "length", "max_tokens":
+	case "length", "max_tokens", "continuation":
 		return true
 	default:
 		return false

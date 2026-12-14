@@ -257,6 +257,7 @@ func NewVertex(model string, maxTokens int, _, args url.Values) (llm.Provider, e
 	if err != nil {
 		return nil, fmt.Errorf("gemini vertex client: %w", err)
 	}
+	attachContinuationTransport(client)
 	return &provider{client: client, model: model, maxTokens: maxTokens, cfg: g, imageLimits: vertexImageLimits}, nil
 }
 
@@ -281,6 +282,7 @@ func NewAPIKey(model string, maxTokens int, _, args url.Values) (llm.Provider, e
 	if err != nil {
 		return nil, fmt.Errorf("gemini api client: %w", err)
 	}
+	attachContinuationTransport(client)
 	return &provider{client: client, model: model, maxTokens: maxTokens, cfg: g, imageLimits: apiImageLimits}, nil
 }
 
@@ -292,22 +294,64 @@ func (p *provider) Call(ctx context.Context, req llm.Request) (*llm.Response, er
 	if err != nil {
 		return nil, err
 	}
-	resp, err := withRetry(ctx, func() (*genai.GenerateContentResponse, error) {
-		return p.client.Models.GenerateContent(ctx, p.model, contents, config)
-	})
-	if err != nil {
-		return nil, fmt.Errorf("gemini call: %w", err)
-	}
+	requestedMax := config.MaxOutputTokens
+	activeCfg := config
 	var acc respAcc
-	acc.add(resp)
-	return acc.response(), nil
+	hops := 0
+	budgetHops := 0
+	required := true
+
+	for {
+		hops++
+		type hopResult struct {
+			resp  *genai.GenerateContentResponse
+			state *continuationState
+		}
+		res, err := withRetry(ctx, func() (hopResult, error) {
+			hopCtx, st := withContinuationState(ctx)
+			r, err := p.client.Models.GenerateContent(hopCtx, p.model, contents, activeCfg)
+			if err != nil {
+				return hopResult{}, err
+			}
+			return hopResult{resp: r, state: st}, nil
+		})
+		if err != nil {
+			if hops > 1 && !required && ctx.Err() == nil {
+				// Best-effort MAX_TOKENS continuation failed; return what we already have.
+				return acc.response(), nil
+			}
+			if hops > 1 {
+				return nil, fmt.Errorf("gemini call continuation hop %d: %w", hops, err)
+			}
+			return nil, fmt.Errorf("gemini call: %w", err)
+		}
+		acc.add(res.resp)
+
+		action, contErr := nextContinuationAction(&acc, res.state.recvTokenValue(), requestedMax, activeCfg.MaxOutputTokens, hops, budgetHops)
+		if contErr != nil {
+			return nil, contErr
+		}
+		if !action.follow {
+			return acc.response(), nil
+		}
+		acc.beginNextHop()
+		required = action.required
+		if action.incrementedBudget {
+			budgetHops++
+		}
+		activeCfg = cloneConfigForContinuation(activeCfg, action.nextMaxOutput, action.token)
+	}
 }
 
-func (p *provider) Stream(ctx context.Context, req llm.Request) (llm.Stream, error) {
-	contents, config, err := p.build(req)
-	if err != nil {
-		return nil, err
-	}
+type primedStream struct {
+	next     func() (*genai.GenerateContentResponse, error, bool)
+	stop     func()
+	first    *genai.GenerateContentResponse
+	ok       bool
+	hopState *continuationState
+}
+
+func (p *provider) openStreamHop(ctx context.Context, contents []*genai.Content, config *genai.GenerateContentConfig) (primedStream, error) {
 	// Retry transient overloads at STREAM ESTABLISHMENT only. A genai stream
 	// surfaces its errors lazily through the iterator, and the first pull is
 	// where an overload/unavailable shows up (before any tokens). We pull that
@@ -315,25 +359,41 @@ func (p *provider) Stream(ctx context.Context, req llm.Request) (llm.Stream, err
 	// dead iterator and re-establish. Once the first chunk is in hand, tokens
 	// have (potentially) started flowing, so we never retry past it — that would
 	// risk double-emitting text.
-	type primed struct {
-		next  func() (*genai.GenerateContentResponse, error, bool)
-		stop  func()
-		first *genai.GenerateContentResponse
-		ok    bool
-	}
-	ps, err := withRetry(ctx, func() (primed, error) {
-		next, stop := iter.Pull2(p.client.Models.GenerateContentStream(ctx, p.model, contents, config))
+	return withRetry(ctx, func() (primedStream, error) {
+		hopCtx, st := withContinuationState(ctx)
+		next, stop := iter.Pull2(p.client.Models.GenerateContentStream(hopCtx, p.model, contents, config))
 		resp, err, ok := next()
 		if err != nil {
 			stop() // drop the dead iterator before a possible retry
-			return primed{}, err
+			return primedStream{}, err
 		}
-		return primed{next: next, stop: stop, first: resp, ok: ok}, nil
+		return primedStream{next: next, stop: stop, first: resp, ok: ok, hopState: st}, nil
 	})
+}
+
+func (p *provider) Stream(ctx context.Context, req llm.Request) (llm.Stream, error) {
+	contents, config, err := p.build(req)
+	if err != nil {
+		return nil, err
+	}
+	ps, err := p.openStreamHop(ctx, contents, config)
 	if err != nil {
 		return nil, fmt.Errorf("gemini stream: %w", err)
 	}
-	return &geminiStream{next: ps.next, stop: ps.stop, first: ps.first, hasFirst: ps.ok}, nil
+	return &geminiStream{
+		ctx:          ctx,
+		provider:     p,
+		contents:     contents,
+		activeCfg:    config,
+		requestedMax: config.MaxOutputTokens,
+		hops:         1,
+		hopRequired:  true,
+		next:         ps.next,
+		stop:         ps.stop,
+		first:        ps.first,
+		hasFirst:     ps.ok,
+		hopState:     ps.hopState,
+	}, nil
 }
 
 func (p *provider) build(req llm.Request) ([]*genai.Content, *genai.GenerateContentConfig, error) {
@@ -562,12 +622,75 @@ type respAcc struct {
 	usage    *genai.GenerateContentResponseUsageMetadata
 	finish   genai.FinishReason
 	anySig   bool
+	// Multi-hop continuation state: usage within a single hop is overwritten as
+	// chunks arrive, then folded into the committed accumulators when advancing
+	// to the next continuation hop. PromptTokens/CacheReadTokens anchor on hop 1
+	// so context-window compaction sees the true prompt size, while output and
+	// thinking counts sum across all hops.
+	hasCommittedUsage    bool
+	firstPrompt          int
+	firstCacheRead       int
+	sumCandTokens        int
+	sumOutTokens         int
+	answeredWithoutCount bool
+	sawMaxTokens         bool
+	hopFinish            genai.FinishReason
+	hopCandidateCount    int
+	hopHasAnswer         bool
 	// Refusal evidence (see refusal()): promptFeedback when the PROMPT was
 	// blocked, else the candidate's finishMessage and safetyRatings.
 	// finishMsg is also the StopMessage of a non-refusal stop.
 	promptFeedback *genai.GenerateContentResponsePromptFeedback
 	finishMsg      string
 	ratings        []*genai.SafetyRating
+}
+
+func hopOutputTokens(u *genai.GenerateContentResponseUsageMetadata) (cand, out int) {
+	if u == nil {
+		return 0, 0
+	}
+	cand = int(u.CandidatesTokenCount)
+	thoughts := int(u.ThoughtsTokenCount)
+	out = cand + thoughts
+	if thoughts == 0 && int(u.TotalTokenCount) > int(u.PromptTokenCount)+cand {
+		out = int(u.TotalTokenCount) - int(u.PromptTokenCount)
+	}
+	return cand, out
+}
+
+// cumulativeOutputCounts returns the running candidate-token count, total
+// output+thinking token count, and whether any hop produced answer content
+// without reporting a non-zero candidate token count.
+func (a *respAcc) cumulativeOutputCounts() (cand, out int, answeredWithoutCount bool) {
+	hc, ho := hopOutputTokens(a.usage)
+	cand = a.sumCandTokens + hc
+	out = a.sumOutTokens + ho
+	answeredWithoutCount = a.answeredWithoutCount || (a.hopHasAnswer && hc == 0)
+	return cand, out, answeredWithoutCount
+}
+
+// beginNextHop folds the finished hop's usage into the multi-hop accumulators
+// and resets per-hop tracking before issuing a continuation request.
+func (a *respAcc) beginNextHop() {
+	if a.usage != nil {
+		if !a.hasCommittedUsage {
+			a.firstPrompt = int(a.usage.PromptTokenCount)
+			a.firstCacheRead = int(a.usage.CachedContentTokenCount)
+			a.hasCommittedUsage = true
+		}
+		hc, ho := hopOutputTokens(a.usage)
+		a.sumCandTokens += hc
+		a.sumOutTokens += ho
+		if a.hopHasAnswer && hc == 0 {
+			a.answeredWithoutCount = true
+		}
+	} else if a.hopHasAnswer {
+		a.answeredWithoutCount = true
+	}
+	a.usage = nil
+	a.hopFinish = ""
+	a.hopCandidateCount = 0
+	a.hopHasAnswer = false
 }
 
 // promptBlockedStopReason is the StopReason for a turn whose prompt Gemini
@@ -605,15 +728,23 @@ func (a *respAcc) add(resp *genai.GenerateContentResponse) {
 	if len(resp.Candidates) == 0 {
 		return
 	}
+	a.hopCandidateCount = len(resp.Candidates)
 	cand := resp.Candidates[0]
 	if cand.FinishReason != "" {
 		a.finish = cand.FinishReason
-	}
-	if cand.FinishMessage != "" {
+		a.hopFinish = cand.FinishReason
 		a.finishMsg = cand.FinishMessage
-	}
-	if len(cand.SafetyRatings) > 0 {
 		a.ratings = cand.SafetyRatings
+		if cand.FinishReason == genai.FinishReasonMaxTokens {
+			a.sawMaxTokens = true
+		}
+	} else {
+		if cand.FinishMessage != "" {
+			a.finishMsg = cand.FinishMessage
+		}
+		if len(cand.SafetyRatings) > 0 {
+			a.ratings = cand.SafetyRatings
+		}
 	}
 	if cand.Content == nil {
 		return
@@ -628,6 +759,7 @@ func (a *respAcc) add(resp *genai.GenerateContentResponse) {
 			}
 			args, _ := json.Marshal(fc.Args)
 			a.calls = append(a.calls, llm.ToolCall{ID: id, Name: fc.Name, Arguments: string(args)})
+			a.hopHasAnswer = true
 			sig := ""
 			if len(part.ThoughtSignature) > 0 {
 				sig = base64.StdEncoding.EncodeToString(part.ThoughtSignature)
@@ -638,6 +770,7 @@ func (a *respAcc) add(resp *genai.GenerateContentResponse) {
 			a.thoughts.WriteString(part.Text)
 		case part.Text != "":
 			a.content.WriteString(part.Text)
+			a.hopHasAnswer = true
 		}
 		// Streaming splits the text across chunks and signs only the last one,
 		// so keep the most recent signature seen outside a function call.
@@ -648,11 +781,17 @@ func (a *respAcc) add(resp *genai.GenerateContentResponse) {
 }
 
 func (a *respAcc) response() *llm.Response {
+	stopReason := string(a.finish)
+	// Do not let an empty trailing STOP hop launder an earlier MAX_TOKENS cap
+	// exhaustion into a clean stop when no answer or tool call was produced.
+	if a.content.Len() == 0 && len(a.calls) == 0 && a.sawMaxTokens && a.finish == genai.FinishReasonStop {
+		stopReason = string(genai.FinishReasonMaxTokens)
+	}
 	r := &llm.Response{
 		Content:    a.content.String(),
 		Thoughts:   a.thoughts.String(),
 		ToolCalls:  a.calls,
-		StopReason: string(a.finish),
+		StopReason: stopReason,
 		Refusal:    a.refusal(),
 	}
 	if r.Refusal == nil {
@@ -661,7 +800,15 @@ func (a *respAcc) response() *llm.Response {
 	if a.promptFeedback != nil && r.StopReason == "" {
 		r.StopReason = promptBlockedStopReason
 	}
-	if a.usage != nil {
+	if a.hasCommittedUsage {
+		totalCand, totalOut, _ := a.cumulativeOutputCounts()
+		r.Usage = llm.Usage{
+			PromptTokens:     a.firstPrompt,
+			CompletionTokens: totalCand,
+			TotalTokens:      a.firstPrompt + totalOut,
+			CacheReadTokens:  a.firstCacheRead,
+		}
+	} else if a.usage != nil {
 		r.Usage = llm.Usage{
 			PromptTokens:     int(a.usage.PromptTokenCount),
 			CompletionTokens: int(a.usage.CandidatesTokenCount),
@@ -733,11 +880,22 @@ func firstNonEmpty(ss ...string) string {
 // --- streaming ---
 
 type geminiStream struct {
-	next func() (*genai.GenerateContentResponse, error, bool)
-	stop func()
-	cur  llm.StreamEvent
-	acc  respAcc
-	err  error
+	ctx          context.Context
+	provider     *provider
+	contents     []*genai.Content
+	activeCfg    *genai.GenerateContentConfig
+	requestedMax int32
+	hops         int
+	budgetHops   int
+	hopRequired  bool
+	closed       bool
+
+	next     func() (*genai.GenerateContentResponse, error, bool)
+	stop     func()
+	hopState *continuationState
+	cur      llm.StreamEvent
+	acc      respAcc
+	err      error
 	// first is the chunk already pulled during stream establishment (so an
 	// overload before the first token could be retried). The initial Next()
 	// consumes it instead of pulling again; hasFirst gates that one-shot.
@@ -746,52 +904,117 @@ type geminiStream struct {
 }
 
 func (s *geminiStream) Next() bool {
-	var resp *genai.GenerateContentResponse
-	var err error
-	var ok bool
-	if s.hasFirst {
-		resp, ok, s.hasFirst = s.first, true, false
-		s.first = nil
-	} else {
-		resp, err, ok = s.next()
-	}
-	if !ok {
+	if s.closed {
 		return false
 	}
-	if err != nil {
-		s.err = err
-		return false
-	}
-	s.cur = llm.StreamEvent{}
-	prevCalls := len(s.acc.calls)
-	s.acc.add(resp)
-	if len(resp.Candidates) == 0 || resp.Candidates[0].Content == nil {
+	for {
+		var resp *genai.GenerateContentResponse
+		var err error
+		var ok bool
+		if s.hasFirst {
+			resp, ok, s.hasFirst = s.first, true, false
+			s.first = nil
+		} else {
+			resp, err, ok = s.next()
+		}
+		if err != nil {
+			s.closed = true
+			if s.hops > 1 && !s.hopRequired && (s.ctx == nil || s.ctx.Err() == nil) {
+				// Best-effort MAX_TOKENS continuation failed mid-stream;
+				// fall back cleanly to what was already accumulated.
+				return false
+			}
+			s.err = err
+			return false
+		}
+		if !ok {
+			if s.advanceHop() {
+				continue
+			}
+			s.closed = true
+			return false
+		}
+		s.cur = llm.StreamEvent{}
+		prevCalls := len(s.acc.calls)
+		s.acc.add(resp)
+		if len(resp.Candidates) == 0 || resp.Candidates[0].Content == nil {
+			return true
+		}
+		var text, thoughts strings.Builder
+		for _, part := range resp.Candidates[0].Content.Parts {
+			switch {
+			case part.FunctionCall != nil:
+				// accumulated above; surfaced below as a preview start event
+			case part.Thought:
+				thoughts.WriteString(part.Text)
+			case part.Text != "":
+				text.WriteString(part.Text)
+			}
+		}
+		s.cur.DeltaText = text.String()
+		s.cur.DeltaThoughts = thoughts.String()
+		// Preview the first newly-seen tool call (authoritative calls come from
+		// Response()).
+		if len(s.acc.calls) > prevCalls {
+			tc := s.acc.calls[prevCalls]
+			s.cur.ToolCallStart = &llm.ToolCallStart{ID: tc.ID, Name: tc.Name}
+			s.cur.ToolCallDelta = &llm.ToolCallDelta{ID: tc.ID, ArgumentsDelta: tc.Arguments}
+		}
 		return true
 	}
-	var text, thoughts strings.Builder
-	for _, part := range resp.Candidates[0].Content.Parts {
-		switch {
-		case part.FunctionCall != nil:
-			// accumulated above; surfaced below as a preview start event
-		case part.Thought:
-			thoughts.WriteString(part.Text)
-		case part.Text != "":
-			text.WriteString(part.Text)
+}
+
+// advanceHop transparently opens the next stream segment when the completed hop
+// ended with CONTINUATION (or MAX_TOKENS with remaining answer budget) and
+// returned a continuationToken.
+func (s *geminiStream) advanceHop() bool {
+	if s.closed || s.provider == nil || s.hopState == nil {
+		return false
+	}
+	action, contErr := nextContinuationAction(
+		&s.acc, s.hopState.recvTokenValue(), s.requestedMax, s.activeCfg.MaxOutputTokens, s.hops, s.budgetHops,
+	)
+	if contErr != nil {
+		s.err = contErr
+		return false
+	}
+	if !action.follow {
+		return false
+	}
+	if s.stop != nil {
+		s.stop()
+		s.stop = nil
+	}
+	s.acc.beginNextHop()
+	s.hops++
+	s.hopRequired = action.required
+	if action.incrementedBudget {
+		s.budgetHops++
+	}
+	s.activeCfg = cloneConfigForContinuation(s.activeCfg, action.nextMaxOutput, action.token)
+
+	ps, err := s.provider.openStreamHop(s.ctx, s.contents, s.activeCfg)
+	if err != nil {
+		if action.required || (s.ctx != nil && s.ctx.Err() != nil) {
+			s.err = fmt.Errorf("gemini stream continuation hop %d: %w", s.hops, err)
 		}
+		return false
 	}
-	s.cur.DeltaText = text.String()
-	s.cur.DeltaThoughts = thoughts.String()
-	// Preview the first newly-seen tool call (authoritative calls come from
-	// Response()).
-	if len(s.acc.calls) > prevCalls {
-		tc := s.acc.calls[prevCalls]
-		s.cur.ToolCallStart = &llm.ToolCallStart{ID: tc.ID, Name: tc.Name}
-		s.cur.ToolCallDelta = &llm.ToolCallDelta{ID: tc.ID, ArgumentsDelta: tc.Arguments}
-	}
+	s.next = ps.next
+	s.stop = ps.stop
+	s.first = ps.first
+	s.hasFirst = ps.ok
+	s.hopState = ps.hopState
 	return true
 }
 
 func (s *geminiStream) Event() llm.StreamEvent  { return s.cur }
 func (s *geminiStream) Response() *llm.Response { return s.acc.response() }
 func (s *geminiStream) Err() error              { return s.err }
-func (s *geminiStream) Close()                  { s.stop() }
+func (s *geminiStream) Close() {
+	s.closed = true
+	if s.stop != nil {
+		s.stop()
+		s.stop = nil
+	}
+}
