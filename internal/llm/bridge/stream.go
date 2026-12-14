@@ -70,9 +70,11 @@ func (s *subStream) next() bool {
 			s.cur = wl.toStreamEvent()
 			return true
 		case "final":
-			if wl.Response != nil {
-				s.final = wl.Response.toLLM()
+			if wl.Response == nil {
+				s.err = fmt.Errorf("bridge: final line without a response")
+				return false
 			}
+			s.final = wl.Response.toLLM()
 			return false
 		case "error":
 			s.err = &Error{Code: cmp.Or(wl.Code, CodeProvider), Message: "bridge error: " + wl.Error}
@@ -82,7 +84,11 @@ func (s *subStream) next() bool {
 	}
 	if err := s.sc.Err(); err != nil {
 		s.err = fmt.Errorf("bridge: read stream: %w", err)
+		return false
 	}
+	// A clean EOF before a final or an error line is a cut-off stream (the
+	// bridge died mid-turn), not a normal end: as in readFinal, an error.
+	s.err = fmt.Errorf("bridge: stream ended without a final response")
 	return false
 }
 

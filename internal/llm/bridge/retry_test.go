@@ -214,6 +214,29 @@ func TestStream_FinalWithoutDeltas(t *testing.T) {
 	}
 }
 
+// A stream cut off before its final line (the bridge died mid-turn) is an
+// error, as it is for Call, not an empty response with a normal stop.
+func TestStream_EndsWithoutFinal(t *testing.T) {
+	for name, body := range map[string]string{
+		"after deltas": deltaHel + deltaLo,
+		"empty body":   "",
+		"no response":  `{"type":"final"}` + "\n",
+	} {
+		tr := &scripted{bodies: []string{body}}
+		p := &provider{tr: tr, model: "m"}
+		s, err := p.Stream(context.Background(), llm.Request{})
+		if err != nil {
+			t.Fatalf("%s: Stream: %v", name, err)
+		}
+		if _, err := drain(t, s); err == nil {
+			t.Errorf("%s: err = nil, want an error for the missing final", name)
+		}
+		if tr.count() != 1 {
+			t.Errorf("%s: posts = %d, want 1 (not retried)", name, tr.count())
+		}
+	}
+}
+
 // Exhausted retries before any delta: the far side's error comes back from
 // Stream itself; a non-transient one comes back through the stream, as before.
 func TestStream_ErrorsAfterRetriesAndNonTransient(t *testing.T) {
