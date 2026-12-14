@@ -22,13 +22,13 @@
 	// path); `compact` tightens spacing for the narrow panel; `onExpand`, when
 	// set, renders an "Expand" affordance (the panel → full-page bridge).
 	import { untrack } from 'svelte';
-	import { browser } from '$app/environment';
-	import { api, artifactFileUrl, artifactRawUrl, errorText } from '$lib/api';
-	import { renderMarkdown, highlightFile } from '$lib/markdown';
-	import { fuzzyFilter } from '$lib/fuzzy';
-	import { formatLocale } from '$lib/time';
-	import { isPdfPath, splitAnchor, PDF_MAGIC } from '$lib/pdf';
-	import type { ArtifactEntry, ArtifactFile } from '$lib/types';
+	import { browser } from '$app/env';
+	import { api, artifactFileUrl, artifactRawUrl, errorText } from '#lib/api.ts';
+	import { renderMarkdown, highlightFile } from '#lib/markdown.ts';
+	import { fuzzyFilter } from '#lib/fuzzy.ts';
+	import { formatLocale } from '#lib/time.ts';
+	import { isPdfPath, splitAnchor, PDF_MAGIC } from '#lib/pdf.ts';
+	import type { ArtifactEntry, ArtifactFile } from '#lib/types.ts';
 	import {
 		FolderIcon,
 		FileIcon,
@@ -42,7 +42,7 @@
 		XIcon,
 		CaretLeftIcon
 	} from 'phosphor-svelte';
-	import { viewport } from '$lib/viewport.svelte';
+	import { viewport } from '#lib/viewport.svelte.ts';
 
 	let {
 		runId,

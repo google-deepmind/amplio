@@ -26,9 +26,9 @@
 	import OptionChips from './OptionChips.svelte';
 	import OptionForm from './OptionForm.svelte';
 	import { WarningCircleIcon } from 'phosphor-svelte';
-	import { serverSettings } from '$lib/serverSettings.svelte';
-	import { optionsNote } from '$lib/composerOptions';
-	import type { ComposerState, Option } from '$lib/composer.svelte';
+	import { serverSettings } from '#lib/serverSettings.svelte.ts';
+	import { optionsNote } from '#lib/composerOptions.ts';
+	import type { ComposerState, Option } from '#lib/composer.svelte.ts';
 
 	let {
 		composer,

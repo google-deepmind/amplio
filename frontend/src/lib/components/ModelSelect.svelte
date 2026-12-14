@@ -16,11 +16,11 @@
 
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api } from '$lib/api';
-	import type { ModelEntry, ModelMenu } from '$lib/types';
-	import { cachedModelMenu, loadModelMenu } from '$lib/modelMenu';
-	import { viewport } from '$lib/viewport.svelte';
-	import { closeOnBack } from '$lib/pickerSheet.svelte';
+	import { api } from '#lib/api.ts';
+	import type { ModelEntry, ModelMenu } from '#lib/types.ts';
+	import { cachedModelMenu, loadModelMenu } from '#lib/modelMenu.ts';
+	import { viewport } from '#lib/viewport.svelte.ts';
+	import { closeOnBack } from '#lib/pickerSheet.svelte.ts';
 	import { CubeIcon, CaretDownIcon, PlusIcon, MinusIcon } from 'phosphor-svelte';
 
 	let {

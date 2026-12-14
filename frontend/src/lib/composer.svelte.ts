@@ -18,9 +18,9 @@
 // ComposerMenu or its ghost chips add them), the slash shortcuts that open
 // their forms, and which of them can be added. Sending is lib/composerSend.
 
-import { blockedOption, slashShortcut, type Shortcut, type VerifyFields } from "$lib/composerOptions";
-import type { LoopFields } from "$lib/loopSchedule";
-import type { MessageOptions } from "$lib/composerSend";
+import { blockedOption, slashShortcut, type Shortcut, type VerifyFields } from "#lib/composerOptions.ts";
+import type { LoopFields } from "#lib/loopSchedule.ts";
+import type { MessageOptions } from "#lib/composerSend.ts";
 
 export type Option = Shortcut;
 

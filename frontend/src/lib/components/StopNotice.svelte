@@ -22,7 +22,7 @@
  text (never markdown).
 -->
 <script lang="ts">
-	import type { StopNotice } from '$lib/types';
+	import type { StopNotice } from '#lib/types.ts';
 	import { WarningIcon } from 'phosphor-svelte';
 
 	let { notice }: { notice: StopNotice } = $props();

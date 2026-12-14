@@ -15,13 +15,13 @@
 -->
 
 <script lang="ts">
-	import { api, errorText } from '$lib/api';
-	import { auth } from '$lib/auth.svelte';
-	import { pageTitle } from '$lib/title';
-	import { formatLocalIso } from '$lib/time';
-	import { serverSettings } from '$lib/serverSettings.svelte';
-	import CopyButton from '$lib/components/CopyButton.svelte';
-	import type { AboutInfo, TestLLMResult } from '$lib/types';
+	import { api, errorText } from '#lib/api.ts';
+	import { auth } from '#lib/auth.svelte.ts';
+	import { pageTitle } from '#lib/title.ts';
+	import { formatLocalIso } from '#lib/time.ts';
+	import { serverSettings } from '#lib/serverSettings.svelte.ts';
+	import CopyButton from '#lib/components/CopyButton.svelte';
+	import type { AboutInfo, TestLLMResult } from '#lib/types.ts';
 
 	let info = $state<AboutInfo | null>(null);
 	let loadErr = $state('');

@@ -16,7 +16,7 @@
 
 <script lang="ts">
 	import { WarningIcon } from 'phosphor-svelte';
-	import { serverHealth } from '$lib/serverHealth.svelte';
+	import { serverHealth } from '#lib/serverHealth.svelte.ts';
 
 	// Loud, top-of-page banner shown only when the server is confirmed
 	// unreachable (after a short grace period — see serverHealth.svelte.ts).

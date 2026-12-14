@@ -16,10 +16,10 @@
 
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { BriefingInfo } from '$lib/types';
-	import { cachedBriefings, loadBriefings } from '$lib/briefingLibrary';
-	import { viewport } from '$lib/viewport.svelte';
-	import { closeOnBack } from '$lib/pickerSheet.svelte';
+	import type { BriefingInfo } from '#lib/types.ts';
+	import { cachedBriefings, loadBriefings } from '#lib/briefingLibrary.ts';
+	import { viewport } from '#lib/viewport.svelte.ts';
+	import { closeOnBack } from '#lib/pickerSheet.svelte.ts';
 	import { NotebookIcon, CaretDownIcon } from 'phosphor-svelte';
 
 	// Briefings are opt-in per run: an empty selection means none, so there is no

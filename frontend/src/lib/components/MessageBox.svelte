@@ -20,14 +20,14 @@
 	// option chips), on the right Send. An option's form opens from its chip
 	// or the + as a popover (a sheet on a phone; OptionPopover). Under the
 	// card, a line for why something was refused, or what the options cost.
-	import { browser } from '$app/environment';
+	import { browser } from '$app/env';
 	import { tick, type Snippet } from 'svelte';
 	import { PaperPlaneTiltIcon } from 'phosphor-svelte';
-	import { viewport } from '$lib/viewport.svelte';
-	import { serverSettings } from '$lib/serverSettings.svelte';
-	import { optionsNote } from '$lib/composerOptions';
-	import type { ComposerState, Option } from '$lib/composer.svelte';
-	import type { MessageOptions } from '$lib/composerSend';
+	import { viewport } from '#lib/viewport.svelte.ts';
+	import { serverSettings } from '#lib/serverSettings.svelte.ts';
+	import { optionsNote } from '#lib/composerOptions.ts';
+	import type { ComposerState, Option } from '#lib/composer.svelte.ts';
+	import type { MessageOptions } from '#lib/composerSend.ts';
 	import ComposerMenu from './ComposerMenu.svelte';
 	import OptionChips from './OptionChips.svelte';
 	import OptionForm from './OptionForm.svelte';

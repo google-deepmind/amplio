@@ -19,10 +19,10 @@
 // zone the agents see, see lib/time.ts, not the browser's), its clock, and the
 // defaults the verification and loop forms fill in.
 
-import { api } from "$lib/api";
-import type { ServerSettings as Settings } from "$lib/types";
-import { clockOffset } from "$lib/loopSchedule";
-import { RetryingLoad } from "$lib/retryingLoad";
+import { api } from "#lib/api.ts";
+import type { ServerSettings as Settings } from "#lib/types.ts";
+import { clockOffset } from "#lib/loopSchedule.ts";
+import { RetryingLoad } from "#lib/retryingLoad.ts";
 
 // acceptedZone returns zone if this browser's Intl knows it, else undefined
 // (the browser's own zone).

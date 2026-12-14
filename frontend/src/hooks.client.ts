@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-import type { ClientInit } from '@sveltejs/kit';
-import { auth } from '$lib/auth.svelte';
+import type { ClientInit } from '@sveltejs/kit/hooks';
+import { auth } from '#lib/auth.svelte.ts';
 
 // Runs once before the router reads the URL and before any page mounts.
 export const init: ClientInit = () => auth.consumeURLToken();

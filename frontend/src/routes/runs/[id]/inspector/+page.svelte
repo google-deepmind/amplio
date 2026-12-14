@@ -22,22 +22,22 @@
 	// controls. The forms are the ones the composer and the new-run form use.
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { api, errorText } from '$lib/api';
-	import { getRunStore } from '$lib/runContext.svelte';
-	import { pageTitle } from '$lib/title';
-	import { serverSettings } from '$lib/serverSettings.svelte';
-	import { describeSpec, formatWhen } from '$lib/loopSchedule';
-	import { roundsText } from '$lib/composerOptions';
-	import { roundOf } from '$lib/verifyText';
-	import { activeLoops, shownVerify, stateMarks, verifyStatusText } from '$lib/sessionState';
-	import { coalescer, Latest } from '$lib/refetch';
-	import { viewport } from '$lib/viewport.svelte';
-	import type { LoopDTO, SessionDTO, VerifyReport } from '$lib/types';
-	import SessionTree from '$lib/components/SessionTree.svelte';
-	import InspectSection from '$lib/components/InspectSection.svelte';
-	import VerifyPanel from '$lib/components/VerifyPanel.svelte';
-	import LoopsPanel from '$lib/components/LoopsPanel.svelte';
-	import ProcessList from '$lib/components/ProcessList.svelte';
+	import { api, errorText } from '#lib/api.ts';
+	import { getRunStore } from '#lib/runContext.svelte.ts';
+	import { pageTitle } from '#lib/title.ts';
+	import { serverSettings } from '#lib/serverSettings.svelte.ts';
+	import { describeSpec, formatWhen } from '#lib/loopSchedule.ts';
+	import { roundsText } from '#lib/composerOptions.ts';
+	import { roundOf } from '#lib/verifyText.ts';
+	import { activeLoops, shownVerify, stateMarks, verifyStatusText } from '#lib/sessionState.ts';
+	import { coalescer, Latest } from '#lib/refetch.ts';
+	import { viewport } from '#lib/viewport.svelte.ts';
+	import type { LoopDTO, SessionDTO, VerifyReport } from '#lib/types.ts';
+	import SessionTree from '#lib/components/SessionTree.svelte';
+	import InspectSection from '#lib/components/InspectSection.svelte';
+	import VerifyPanel from '#lib/components/VerifyPanel.svelte';
+	import LoopsPanel from '#lib/components/LoopsPanel.svelte';
+	import ProcessList from '#lib/components/ProcessList.svelte';
 	import { ListMagnifyingGlassIcon, RepeatIcon, SealCheckIcon, TerminalWindowIcon } from 'phosphor-svelte';
 
 	const store = getRunStore();

@@ -15,8 +15,8 @@
 -->
 
 <script module lang="ts">
-	import { serverSettings } from '$lib/serverSettings.svelte';
-	import { defaultEnds, type LoopFields } from '$lib/loopSchedule';
+	import { serverSettings } from '#lib/serverSettings.svelte.ts';
+	import { defaultEnds, type LoopFields } from '#lib/loopSchedule.ts';
 
 	// A new loop as the form first shows it: no interval yet (it's required),
 	// send now on, and the server's [loop] expiry as the end.
@@ -32,7 +32,7 @@
 	// (lib/loopSchedule) when it submits, so DTSTART is that moment, and decides
 	// what submitting does.
 	import { onMount } from 'svelte';
-	import { validateVerify, type VerifyFields } from '$lib/composerOptions';
+	import { validateVerify, type VerifyFields } from '#lib/composerOptions.ts';
 	import EachTickFields from './EachTickFields.svelte';
 	import { newVerifyFields } from './VerifyForm.svelte';
 	import {
@@ -44,7 +44,7 @@
 		validate,
 		type EditFrom,
 		type Unit
-	} from '$lib/loopSchedule';
+	} from '#lib/loopSchedule.ts';
 
 	let {
 		value,

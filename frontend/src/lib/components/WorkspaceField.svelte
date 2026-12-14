@@ -16,10 +16,10 @@
 
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { cachedWorkspaceInfo, loadWorkspaceInfo, refreshWorkspaceInfo } from '$lib/workspaceInfo';
+	import { cachedWorkspaceInfo, loadWorkspaceInfo, refreshWorkspaceInfo } from '#lib/workspaceInfo.ts';
 	import { INTERNAL, ExtraWorkspacePicker, resolveExtraWorkspace, NO_SELECTION } from './internal';
-	import { viewport } from '$lib/viewport.svelte';
-	import { closeOnBack } from '$lib/pickerSheet.svelte';
+	import { viewport } from '#lib/viewport.svelte.ts';
+	import { closeOnBack } from '#lib/pickerSheet.svelte.ts';
 	import { FolderIcon, CaretDownIcon } from 'phosphor-svelte';
 	import type { Component } from 'svelte';
 

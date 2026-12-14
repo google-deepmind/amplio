@@ -21,12 +21,12 @@
 	// events (per step on demand, or the whole range via "Expand all").
 	import { tick, untrack } from 'svelte';
 	import { page } from '$app/state';
-	import { api, errorText } from '$lib/api';
-	import { getLogView } from '$lib/logView.svelte';
-	import ToolDefs from '$lib/components/ToolDefs.svelte';
-	import type { TrajStep, EventDTO, AgentEvent } from '$lib/types';
-	import EventCard from '$lib/components/EventCard.svelte';
-	import { renderMarkdown } from '$lib/markdown';
+	import { api, errorText } from '#lib/api.ts';
+	import { getLogView } from '#lib/logView.svelte.ts';
+	import ToolDefs from '#lib/components/ToolDefs.svelte';
+	import type { TrajStep, EventDTO, AgentEvent } from '#lib/types.ts';
+	import EventCard from '#lib/components/EventCard.svelte';
+	import { renderMarkdown } from '#lib/markdown.ts';
 	import { CaretRightIcon } from 'phosphor-svelte';
 
 	const log = getLogView();

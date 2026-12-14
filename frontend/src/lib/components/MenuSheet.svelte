@@ -17,8 +17,8 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { tick } from 'svelte';
-	import { viewport } from '$lib/viewport.svelte';
-	import { isBackdropClick } from '$lib/dialog';
+	import { viewport } from '#lib/viewport.svelte.ts';
+	import { isBackdropClick } from '#lib/dialog.ts';
 
 	// A ⋮-style menu's surface. Phone: a modal <dialog> bottom sheet, like the
 	// drawer: focus moves to the first item, Tab stays inside, the page behind

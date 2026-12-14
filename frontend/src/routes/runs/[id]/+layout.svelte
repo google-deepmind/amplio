@@ -17,12 +17,12 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { page } from '$app/state';
-	import { RunStore, setRunStore } from '$lib/runContext.svelte';
-	import { updates } from '$lib/updates.svelte';
-	import RunNav from '$lib/components/RunNav.svelte';
-	import RunHeader from '$lib/components/RunHeader.svelte';
-	import RunTopBar from '$lib/components/RunTopBar.svelte';
-	import { viewport } from '$lib/viewport.svelte';
+	import { RunStore, setRunStore } from '#lib/runContext.svelte.ts';
+	import { updates } from '#lib/updates.svelte.ts';
+	import RunNav from '#lib/components/RunNav.svelte';
+	import RunHeader from '#lib/components/RunHeader.svelte';
+	import RunTopBar from '#lib/components/RunTopBar.svelte';
+	import { viewport } from '#lib/viewport.svelte.ts';
 
 	let { children } = $props();
 	const runId = $derived(page.params.id ?? '');

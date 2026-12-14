@@ -22,9 +22,9 @@
 	// them), not here.
 	import { onMount } from 'svelte';
 	import { RepeatIcon, SealCheckIcon } from 'phosphor-svelte';
-	import { api, errorText, type LoopPatch } from '$lib/api';
-	import { auth } from '$lib/auth.svelte';
-	import { serverSettings } from '$lib/serverSettings.svelte';
+	import { api, errorText, type LoopPatch } from '#lib/api.ts';
+	import { auth } from '#lib/auth.svelte.ts';
+	import { serverSettings } from '#lib/serverSettings.svelte.ts';
 	import {
 		buildSpec,
 		describeSpec,
@@ -34,10 +34,10 @@
 		loopPatch,
 		type EditOpened,
 		type LoopFields
-	} from '$lib/loopSchedule';
-	import { loopVerifyFields, validateVerify, verifyPatch, verifyRequest, type VerifyFields } from '$lib/composerOptions';
-	import { eachTickText } from '$lib/verifyText';
-	import type { LoopDTO, SessionDTO } from '$lib/types';
+	} from '#lib/loopSchedule.ts';
+	import { loopVerifyFields, validateVerify, verifyPatch, verifyRequest, type VerifyFields } from '#lib/composerOptions.ts';
+	import { eachTickText } from '#lib/verifyText.ts';
+	import type { LoopDTO, SessionDTO } from '#lib/types.ts';
 	import LoopForm, { newLoopFields } from './LoopForm.svelte';
 	import EachTickFields from './EachTickFields.svelte';
 	import { newVerifyFields } from './VerifyForm.svelte';

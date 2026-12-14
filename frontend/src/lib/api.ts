@@ -111,6 +111,9 @@ async function reqOnce<T>(
   try {
     res = await fetch("/api" + path, { ...opts, headers });
   } catch (e) {
+    // An abort the caller asked for (its timeout, say) is not a network failure:
+    // it says nothing about the server's health and is not worth a retry.
+    if (opts.signal?.aborted) throw e;
     // fetch only throws on network / abort failures — no response reached us.
     // Use the SOFT signal (reconnecting, 3s grace) not markDown: a blip that a
     // retry heals within the grace window never shows the global banner. req()
@@ -164,6 +167,11 @@ export function isUnreachable(e: unknown): boolean {
   return !!(e as { unreachable?: boolean })?.unreachable;
 }
 
+// isTimeout reports whether a request was abandoned by its AbortSignal.timeout.
+export function isTimeout(e: unknown): boolean {
+  return (e as { name?: string })?.name === "TimeoutError";
+}
+
 // errorText is the standard way a catch block turns an error into local-banner
 // text: it returns '' for an unreachable-server failure (already shown by the
 // global ServerStatusBanner — suppress the redundant local copy) and the error
@@ -195,6 +203,7 @@ async function req<T>(path: string, opts: RequestInit = {}): Promise<T> {
       const { value } = await reqOnce<T>(path, opts, headers);
       return value;
     } catch (e) {
+      if (opts.signal?.aborted) throw e; // the caller gave up (see reqOnce)
       lastErr = e;
       const transient = (e as { isProxyError?: boolean }).isProxyError === true;
       if (idempotent && transient && attempt < maxAttempts) {
@@ -306,8 +315,19 @@ export const api = {
     req<EventDTO[]>(
       `/runs/${id}/sessions/${sid}/events?from_step=${from}&to_step=${to}`,
     ),
-  getChat: (id: string, sid: string) =>
-    req<ChatFeed>(`/runs/${id}/sessions/${sid}/chat`),
+  getChat: (
+    id: string,
+    sid: string,
+    opts?: { limit?: number; beforeStep?: number; signal?: AbortSignal },
+  ) => {
+    const q = new URLSearchParams();
+    if (opts?.limit != null && opts.limit > 0) q.set("limit", String(opts.limit));
+    if (opts?.beforeStep != null) q.set("before_step", String(opts.beforeStep));
+    const qs = q.toString();
+    return req<ChatFeed>(`/runs/${id}/sessions/${sid}/chat${qs ? `?${qs}` : ""}`, {
+      signal: opts?.signal,
+    });
+  },
   // Chat projection for an inclusive step range: the read-only log viewer
   // rendering one phase. Unlike getChat, nothing is rolled up into cards — the
   // requested range comes back verbatim (and usage is null).

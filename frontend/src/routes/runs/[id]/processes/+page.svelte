@@ -21,7 +21,7 @@
 
 	$effect(() => {
 		const id = page.params.id;
-		if (id) void goto(`/runs/${id}/inspector${page.url.search}#processes`, { replaceState: true });
+		if (id) void goto(`/runs/${id}/inspector${page.url.search}#processes`, { replace: true });
 	});
 </script>
 

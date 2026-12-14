@@ -15,8 +15,8 @@
 -->
 
 <script lang="ts">
-	import type { SessionDTO } from '$lib/types';
-	import { timeAgo, formatLocale } from '$lib/time';
+	import type { SessionDTO } from '#lib/types.ts';
+	import { timeAgo, formatLocale } from '#lib/time.ts';
 	import StatusBadge from './StatusBadge.svelte';
 	import SessionStateIcons from './SessionStateIcons.svelte';
 	import {
@@ -27,8 +27,8 @@
 		LinkIcon,
 		PathIcon
 	} from 'phosphor-svelte';
-	import { iconForName } from '$lib/sessionIcon';
-	import { viewport } from '$lib/viewport.svelte';
+	import { iconForName } from '#lib/sessionIcon.ts';
+	import { viewport } from '#lib/viewport.svelte.ts';
 
 	// One row per session, echoing the run card's visual language (identity icon
 	// · name · task fade · workspace chip · status · step+time). The name is the

@@ -18,8 +18,8 @@
 	// A verifier's verdict as a badge: PASS, FAIL, or how it stopped without one,
 	// with the round it was told in, or that it was on an earlier conclusion, or
 	// stale (stale: on a candidate a newer version or a clear withdrew).
-	import type { VerifyOutcome } from '$lib/types';
-	import { verdictContext, verdictLabel, verdictStopped } from '$lib/verifyText';
+	import type { VerifyOutcome } from '#lib/types.ts';
+	import { verdictContext, verdictLabel, verdictStopped } from '#lib/verifyText.ts';
 	import { SealCheckIcon, WarningCircleIcon, XCircleIcon } from 'phosphor-svelte';
 
 	let { outcome, stale = false }: { outcome: VerifyOutcome; stale?: boolean } = $props();

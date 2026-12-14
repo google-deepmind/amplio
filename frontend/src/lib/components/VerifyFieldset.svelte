@@ -23,8 +23,8 @@
 	// The verification form's fields: criteria, the verifier's model and the
 	// round limit, edited in place. VerifyForm adds its actions; LoopForm embeds
 	// them for "Verify each tick".
-	import { serverSettings } from '$lib/serverSettings.svelte';
-	import type { VerifyFields } from '$lib/composerOptions';
+	import { serverSettings } from '#lib/serverSettings.svelte.ts';
+	import type { VerifyFields } from '#lib/composerOptions.ts';
 	import ModelSelect from './ModelSelect.svelte';
 
 	let {

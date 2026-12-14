@@ -15,7 +15,7 @@
 -->
 
 <script lang="ts">
-	import type { RunSummary } from '$lib/types';
+	import type { RunSummary } from '#lib/types.ts';
 	import RunCard from './RunCard.svelte';
 
 	// Thin list wrapper around <RunCard>: same visual / actions as the run-page

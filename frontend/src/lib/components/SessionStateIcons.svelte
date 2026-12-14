@@ -20,10 +20,10 @@
 	// repeat while it has loops (lib/sessionState words them). Nothing for a
 	// session with neither.
 	import { RepeatIcon, SealCheckIcon } from 'phosphor-svelte';
-	import { serverSettings } from '$lib/serverSettings.svelte';
-	import { formatAhead } from '$lib/loopSchedule';
-	import { activeLoops, activeVerify, loopsLabel, verifyLabel } from '$lib/sessionState';
-	import type { SessionDTO } from '$lib/types';
+	import { serverSettings } from '#lib/serverSettings.svelte.ts';
+	import { formatAhead } from '#lib/loopSchedule.ts';
+	import { activeLoops, activeVerify, loopsLabel, verifyLabel } from '#lib/sessionState.ts';
+	import type { SessionDTO } from '#lib/types.ts';
 
 	let { runId, session }: { runId: string; session: SessionDTO } = $props();
 

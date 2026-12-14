@@ -83,9 +83,9 @@
 </script>
 
 <script lang="ts">
-	import { api } from '$lib/api';
+	import { api } from '#lib/api.ts';
 	import { beforeNavigate } from '$app/navigation';
-	import { menuKeys, popover } from '$lib/dismiss';
+	import { menuKeys, popover } from '#lib/dismiss.ts';
 	import MenuSheet from './MenuSheet.svelte';
 
 	// GradePicker shows a run's effective grade as a clickable smiley (or a dashed

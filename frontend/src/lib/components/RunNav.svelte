@@ -24,12 +24,12 @@
 		ScrollIcon,
 		ListMagnifyingGlassIcon
 	} from 'phosphor-svelte';
-	import { logHref, recallSession } from '$lib/logView.svelte';
-	import { viewport } from '$lib/viewport.svelte';
+	import { logHref, recallSession } from '#lib/logView.svelte.ts';
+	import { viewport } from '#lib/viewport.svelte.ts';
 	import Drawer from './Drawer.svelte';
 	import type { Component } from 'svelte';
 	import type { IconComponentProps } from 'phosphor-svelte';
-	import type { SessionDTO } from '$lib/types';
+	import type { SessionDTO } from '#lib/types.ts';
 
 	type NavItem = {
 		label: string;

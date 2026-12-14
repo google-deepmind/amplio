@@ -16,7 +16,7 @@
 
 <script lang="ts">
 	import { CpuIcon } from 'phosphor-svelte';
-	import { sysstat } from '$lib/sysstat.svelte';
+	import { sysstat } from '#lib/sysstat.svelte.ts';
 	import StatChip, { type Tier } from './StatChip.svelte';
 
 	// CPU busy %. Tooltip surfaces the 1-min load average too (different

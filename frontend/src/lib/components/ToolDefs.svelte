@@ -22,9 +22,9 @@
 	// Fetched lazily on first expand: the trajectory viewer is opened constantly
 	// and most visits are not about the toolset, so the request is only made when
 	// someone asks to see it.
-	import { api } from '$lib/api';
-	import { errorText } from '$lib/api';
-	import type { SessionTools, ToolDef } from '$lib/types';
+	import { api } from '#lib/api.ts';
+	import { errorText } from '#lib/api.ts';
+	import type { SessionTools, ToolDef } from '#lib/types.ts';
 	import { CaretRightIcon, WrenchIcon } from 'phosphor-svelte';
 
 	let { runId, sessionId }: { runId: string; sessionId: string } = $props();

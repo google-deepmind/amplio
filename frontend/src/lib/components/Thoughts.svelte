@@ -16,9 +16,12 @@
 
 <script lang="ts">
 	import { CaretRightIcon } from 'phosphor-svelte';
-	import { renderMarkdown } from '$lib/markdown';
+	import { renderMarkdown } from '#lib/markdown.ts';
 
 	let { thoughts, streaming = false }: { thoughts: string; streaming?: boolean } = $props();
+	// Lazy-render folded thought markdown on first expand so long sessions don't
+	// parse and sanitize hundreds of collapsed thought blocks on initial load.
+	let opened = $state(false);
 
 	// We measure "how much it thought" in characters — the one signal available
 	// identically while streaming and after commit (no persisted duration), so
@@ -44,12 +47,19 @@
 		<pre class="box" bind:this={box}>{thoughts}</pre>
 	</div>
 {:else}
-	<details class="think">
+	<details
+		class="think"
+		ontoggle={(e) => {
+			if ((e.currentTarget as HTMLDetailsElement).open) opened = true;
+		}}
+	>
 		<summary class="chip dim small">
 			<span class="caret"><CaretRightIcon size={11} weight="bold" /></span>
 			{label}
 		</summary>
-		<div class="md dim body">{@html renderMarkdown(thoughts)}</div>
+		{#if opened}
+			<div class="md dim body">{@html renderMarkdown(thoughts)}</div>
+		{/if}
 	</details>
 {/if}
 

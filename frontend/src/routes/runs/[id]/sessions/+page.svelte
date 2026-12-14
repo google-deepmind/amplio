@@ -24,8 +24,8 @@
 	// /sessions/chat would be ambiguous with a session literally named "chat".
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { getRunStore } from '$lib/runContext.svelte';
-	import { logHref, recallSession } from '$lib/logView.svelte';
+	import { getRunStore } from '#lib/runContext.svelte.ts';
+	import { logHref, recallSession } from '#lib/logView.svelte.ts';
 
 	const store = getRunStore();
 	const runId = $derived(page.params.id ?? '');
@@ -49,9 +49,9 @@
 				? remembered
 				: (preferred?.session_id ?? '');
 		if (!sid) return;
-		// replaceState: this route is a resolver, not a place — Back should return
+		// replace: this route is a resolver, not a place — Back should return
 		// to wherever the operator came from, not bounce through here again.
-		void goto(logHref(runId, sid, mode), { replaceState: true });
+		void goto(logHref(runId, sid, mode), { replace: true });
 	});
 </script>
 

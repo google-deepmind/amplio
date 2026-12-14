@@ -27,9 +27,9 @@
 	// and `optimistic` (the live page produces them; the log viewer passes none).
 	import { tick } from 'svelte';
 	import { beforeNavigate, pushState } from '$app/navigation';
-	import { api } from '$lib/api';
-	import { viewport } from '$lib/viewport.svelte';
-	import type { ChatBubble, ChatToolCall, AgentEvent, Refusal, StopNotice } from '$lib/types';
+	import { api } from '#lib/api.ts';
+	import { viewport } from '#lib/viewport.svelte.ts';
+	import type { ChatBubble, ChatToolCall, AgentEvent, Refusal, StopNotice } from '#lib/types.ts';
 	import CopyButton from './CopyButton.svelte';
 	import ChatNavigator from './ChatNavigator.svelte';
 	import ToolCall from './ToolCall.svelte';
@@ -37,9 +37,9 @@
 	import RefusalNotice from './Refusal.svelte';
 	import StopNoticeView from './StopNotice.svelte';
 	import VerdictBadge from './VerdictBadge.svelte';
-	import { renderMarkdown } from '$lib/markdown';
-	import { serverSettings } from '$lib/serverSettings.svelte';
-	import { formatTimestamp } from '$lib/time';
+	import { renderMarkdown } from '#lib/markdown.ts';
+	import { serverSettings } from '#lib/serverSettings.svelte.ts';
+	import { formatTimestamp } from '#lib/time.ts';
 	import {
 		CircleNotchIcon,
 		TerminalIcon,
@@ -54,9 +54,9 @@
 		SealCheckIcon,
 		WarningIcon
 	} from 'phosphor-svelte';
-	import { splitTick, tickLabel } from '$lib/loopSchedule';
-	import { iconForName } from '$lib/sessionIcon';
-	import { toolIcon } from '$lib/toolIcon';
+	import { splitTick, tickLabel } from '#lib/loopSchedule.ts';
+	import { iconForName } from '#lib/sessionIcon.ts';
+	import { toolIcon } from '#lib/toolIcon.ts';
 
 	/* Conclusion rewrites (see internal/responserewrite): a plain-prose
 	   restatement served alongside the original in the chat feed. Opt-in per
@@ -113,8 +113,11 @@
 	// the wait gets long; `reserved` pre-allocates that line so its appearance
 	// doesn't shift layout, and collapses if the next output lands within the gap.
 	// Operator bubbles are untouched (they keep their own in-bubble timestamp).
+	// Keep `rows` independent of the 1-second `now` ticker so an active session
+	// doesn't rebuild the full row list every second; only the trailing bubble's
+	// separator (`tailSep`) reads `now`.
 	const GAP_MS = 45_000;
-	type Row = { m: ChatBubble; showSep: boolean; reserved: boolean };
+	type Row = { m: ChatBubble; showSep: boolean };
 	const rows = $derived.by((): Row[] => {
 		const out: Row[] = [];
 		for (let i = 0; i < messages.length; i++) {
@@ -122,29 +125,37 @@
 			// Only the chatbot's own inline output is cluster-separated. Operator,
 			// agent, and environment are discrete bubbles that carry their own
 			// timestamp, so they never get a separator.
-			if (m.kind !== 'chatbot') {
-				out.push({ m, showSep: false, reserved: false });
+			if (m.kind !== 'chatbot' || i === messages.length - 1) {
+				out.push({ m, showSep: false });
 				continue;
 			}
-			const isLast = i === messages.length - 1;
 			const at = new Date(m.created_at).getTime();
-			let nextTime: number | null = null;
-			if (i + 1 < messages.length) nextTime = new Date(messages[i + 1].created_at).getTime();
-			else if (preview || working) nextTime = now; // in-flight: measure against now
-			if (nextTime === null) {
-				// Conversation currently rests on this output → end-of-turn timestamp.
-				out.push({ m, showSep: true, reserved: false });
-				continue;
-			}
+			const nextTime = new Date(messages[i + 1].created_at).getTime();
 			// A timestamp only when a non-trivial gap precedes the next output, so
 			// back-to-back turns (e.g. an inbound message waking a new turn) blend.
-			const gapped = nextTime - at > GAP_MS;
-			// Reserve the line only for the awaiting tail (no preview yet); once it
-			// streams or the gap resolves, showSep takes over (same height).
-			out.push({ m, showSep: gapped, reserved: isLast && working && !preview && !gapped });
+			out.push({ m, showSep: nextTime - at > GAP_MS });
 		}
 		return out;
 	});
+
+	const tailSep = $derived.by((): { showSep: boolean; reserved: boolean } => {
+		if (messages.length === 0) return { showSep: false, reserved: false };
+		const m = messages[messages.length - 1];
+		if (m.kind !== 'chatbot') return { showSep: false, reserved: false };
+		if (!preview && !working) {
+			// Conversation currently rests on this output → end-of-turn timestamp.
+			return { showSep: true, reserved: false };
+		}
+		const gapped = now - new Date(m.created_at).getTime() > GAP_MS;
+		// Reserve the line only for the awaiting tail (no preview yet); once it
+		// streams or the gap resolves, showSep takes over (same height).
+		return { showSep: gapped, reserved: working && !preview && !gapped };
+	});
+
+	// Track which collapsed <details class="compaction"> cards have been opened
+	// so large compaction summaries aren't parsed through marked + DOMPurify
+	// until the operator expands them.
+	let openCompactions = $state<Record<string, boolean>>({});
 
 	// The index in `rows` AFTER which the streaming preview belongs: it occupies
 	// the assistant's call step (preview.step = T), so it renders after every
@@ -467,22 +478,35 @@
 					<!-- Context-compaction marker: a full-width dashed card (like the phase
 					     cards in the trajectory view). Collapsed it's just the header;
 					     click to fold/unfold the summary. It's meta, not a turn. -->
-					<details class="compaction" data-eid={m.event_id}>
+					<details
+						class="compaction"
+						data-eid={m.event_id}
+						ontoggle={(e) => {
+							if ((e.currentTarget as HTMLDetailsElement).open) {
+								openCompactions[m.event_id] = true;
+							}
+						}}
+					>
 						<summary class="compaction-head">
 							<span class="caret"><CaretRightIcon size={12} weight="bold" /></span>
 							<BrainIcon size={14} />
 							<span class="compaction-title">Context compacted</span>
 							<span class="compaction-range mono dim">step {m.step}</span>
 						</summary>
-						<div class="md dim small compaction-body">{@html renderMarkdown(m.content)}</div>
+						{#if openCompactions[m.event_id]}
+							<div class="md dim small compaction-body">{@html renderMarkdown(m.content)}</div>
+						{/if}
 					</details>
 				{:else}
 					{@render chatbotInline(m.content, m.thoughts ?? '', m.tool_calls, false, m.step, m.event_id, m.rewrite ?? '', m.refusal, m.stop_notice)}
 				{/if}
 
-				{#if row.showSep || row.reserved}
-					<div class="sep dim" class:empty={!row.showSep}>
-						{#if row.showSep}{formatTimestamp(m.created_at)}{/if}
+				{@const isLast = i === rows.length - 1}
+				{@const showSep = isLast ? tailSep.showSep : row.showSep}
+				{@const reserved = isLast && tailSep.reserved}
+				{#if showSep || reserved}
+					<div class="sep dim" class:empty={!showSep}>
+						{#if showSep}{formatTimestamp(m.created_at)}{/if}
 					</div>
 				{/if}
 				{#if previewAt === i + 1}{@render previewBubble()}{/if}

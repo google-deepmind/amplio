@@ -16,7 +16,7 @@
 
 <script lang="ts">
 	import { MemoryIcon } from 'phosphor-svelte';
-	import { sysstat } from '$lib/sysstat.svelte';
+	import { sysstat } from '#lib/sysstat.svelte.ts';
 	import StatChip, { type Tier } from './StatChip.svelte';
 
 	// Memory pressure. Tier is driven purely by mem%; swap shows in the

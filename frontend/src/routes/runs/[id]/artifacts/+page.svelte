@@ -28,9 +28,9 @@
 	import { untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import ArtifactBrowser from '$lib/components/ArtifactBrowser.svelte';
-	import { pageTitle } from '$lib/title';
-	import { getRunStore } from '$lib/runContext.svelte';
+	import ArtifactBrowser from '#lib/components/ArtifactBrowser.svelte';
+	import { pageTitle } from '#lib/title.ts';
+	import { getRunStore } from '#lib/runContext.svelte.ts';
 
 	const runId = $derived(page.params.id ?? '');
 	const store = getRunStore();
@@ -57,16 +57,15 @@
 		anchor = ''
 	) {
 		if (file === urlFile && anchor === urlAnchor) return;
-		const url = new URL(page.url);
+		const url = new URL(page.url.href);
 		url.hash = anchor; // an anchor belongs to ONE file; a new file clears it
 		if (file) url.searchParams.set('file', file);
 		else url.searchParams.delete('file');
-		// noScroll/keepFocus: this is an in-place state update, not a page change —
-		// it must not jump the viewport or steal focus from the file list.
+		// reset: false: this is an in-place state update, not a page change — it
+		// must not jump the viewport or steal focus from the file list.
 		void goto(url, {
-			replaceState: via !== 'click' && via !== 'link',
-			noScroll: true,
-			keepFocus: true,
+			replace: via !== 'click' && via !== 'link',
+			reset: false,
 		});
 	}
 

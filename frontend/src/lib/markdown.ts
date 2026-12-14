@@ -16,9 +16,9 @@
 
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { artifactRawUrl } from '$lib/api';
-import { isPdfPath } from '$lib/pdf';
-import { linkifyShortlinks } from '$lib/internal';
+import { artifactRawUrl } from '#lib/api.ts';
+import { isPdfPath } from '#lib/pdf.ts';
+import { linkifyShortlinks } from '#lib/internal/index.ts';
 import { markedHighlight } from 'marked-highlight';
 import hljs from 'highlight.js/lib/core';
 import bash from 'highlight.js/lib/languages/bash';

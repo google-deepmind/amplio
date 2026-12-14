@@ -18,8 +18,8 @@
 	import { tick } from 'svelte';
 	import { DeviceMobileIcon } from 'phosphor-svelte';
 	import { beforeNavigate } from '$app/navigation';
-	import { api, errorText } from '$lib/api';
-	import { popover } from '$lib/dismiss';
+	import { api, errorText } from '#lib/api.ts';
+	import { popover } from '#lib/dismiss.ts';
 
 	// "Open on phone": a QR of this origin plus a one-time login code, so a phone
 	// camera opens Amplio already signed in (hooks.client.ts redeems ?pair=).

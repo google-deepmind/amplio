@@ -16,20 +16,20 @@
 
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api } from '$lib/api';
+	import { api } from '#lib/api.ts';
 	import { goto } from '$app/navigation';
-	import { peekRunPrefill, takeRunPrefill } from '$lib/runPrefill.svelte';
-	import { viewport } from '$lib/viewport.svelte';
-	import { closeOnBack } from '$lib/pickerSheet.svelte';
+	import { peekRunPrefill, takeRunPrefill } from '#lib/runPrefill.svelte.ts';
+	import { viewport } from '#lib/viewport.svelte.ts';
+	import { closeOnBack } from '#lib/pickerSheet.svelte.ts';
 	import ModelSelect from './ModelSelect.svelte';
 	import BriefingSelect from './BriefingSelect.svelte';
 	import WorkspaceField from './WorkspaceField.svelte';
 	import ComposerOptions from './ComposerOptions.svelte';
-	import { ComposerState } from '$lib/composer.svelte';
-	import { addRootLoop } from '$lib/composerSend';
-	import { verifyRequest, type VerifyFields } from '$lib/composerOptions';
-	import { serverSettings } from '$lib/serverSettings.svelte';
-	import type { LoopFields } from '$lib/loopSchedule';
+	import { ComposerState } from '#lib/composer.svelte.ts';
+	import { addRootLoop } from '#lib/composerSend.ts';
+	import { verifyRequest, type VerifyFields } from '#lib/composerOptions.ts';
+	import { serverSettings } from '#lib/serverSettings.svelte.ts';
+	import type { LoopFields } from '#lib/loopSchedule.ts';
 	import {
 		CommandIcon,
 		KeyReturnIcon,

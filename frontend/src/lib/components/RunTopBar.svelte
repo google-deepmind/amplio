@@ -24,7 +24,7 @@
 	import { EyeIcon } from 'phosphor-svelte';
 	import StatusBadge from './StatusBadge.svelte';
 	import MenuButton from './MenuButton.svelte';
-	import { auth } from '$lib/auth.svelte';
+	import { auth } from '#lib/auth.svelte.ts';
 
 	let {
 		title,

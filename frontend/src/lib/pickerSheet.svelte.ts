@@ -16,20 +16,22 @@
 
 import { onDestroy } from 'svelte';
 import { beforeNavigate, pushState } from '$app/navigation';
-import { viewport } from '$lib/viewport.svelte';
+import { page } from '$app/state';
+import { viewport } from '#lib/viewport.svelte.ts';
 
 // Phone sheets that Back closes: the new-run form and the pickers inside it.
 // Each open layer owns one shallow history entry, stamped with its depth, so
 // nested layers pop in order (picker, then form) and a Back closes exactly the
-// layers above the entry it lands on. The depth is read from history.state;
-// an entry this module did not push has no depth and reads as 0.
+// layers above the entry it lands on. The depth is read from page.state,
+// which SvelteKit restores with the entry a Back lands on (how it keeps that
+// state in history.state is its own, and changed in SvelteKit 3); an entry
+// this module did not push has no depth and reads as 0.
 type Layer = { close: () => void };
 const stack: Layer[] = [];
 
-function landedDepth(): number {
-	const s = history.state as Record<string, unknown> | null;
-	const st = (s?.['sveltekit:states'] ?? s) as { sheetDepth?: number } | null;
-	return st?.sheetDepth ?? 0;
+function closeAbove() {
+	const d = (page.state as { sheetDepth?: number }).sheetDepth ?? 0;
+	while (stack.length > d) stack.pop()!.close();
 }
 
 let listening = false;
@@ -37,8 +39,10 @@ function listen() {
 	if (listening) return;
 	listening = true;
 	window.addEventListener('popstate', () => {
-		const d = landedDepth();
-		while (stack.length > d) stack.pop()!.close();
+		// SvelteKit 3 has restored page.state by the time this event fires; the
+		// second look covers a router that restores it just after.
+		closeAbove();
+		setTimeout(closeAbove);
 	});
 }
 

@@ -23,13 +23,13 @@
 	// between them keeps this component mounted: no index refetch, no lost
 	// selection, no scroll reset.
 	import { page } from '$app/state';
-	import { getRunStore } from '$lib/runContext.svelte';
-	import { LogViewStore, setLogView, logHref, rememberSession } from '$lib/logView.svelte';
-	import SessionTree from '$lib/components/SessionTree.svelte';
+	import { getRunStore } from '#lib/runContext.svelte.ts';
+	import { LogViewStore, setLogView, logHref, rememberSession } from '#lib/logView.svelte.ts';
+	import SessionTree from '#lib/components/SessionTree.svelte';
 	import { CaretDownIcon } from 'phosphor-svelte';
-	import { viewport } from '$lib/viewport.svelte';
-	import { pageTitle } from '$lib/title';
-	import type { SessionDTO } from '$lib/types';
+	import { viewport } from '#lib/viewport.svelte.ts';
+	import { pageTitle } from '#lib/title.ts';
+	import type { SessionDTO } from '#lib/types.ts';
 
 	let { children } = $props();
 

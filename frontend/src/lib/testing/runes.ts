@@ -16,19 +16,16 @@
 
 // Loads a runes module (*.svelte.ts) in node, so `npm test` can exercise its
 // classes: TypeScript's transpiler strips the types, Svelte compiles the runes,
-// and the imports are pointed at files node loads ($lib/x is ../x.ts, other
-// bare specifiers resolve from the frontend's node_modules).
+// and the imports are pointed at files node loads (bare specifiers, #lib/x.ts
+// included, resolve as they would from this file: through package.json's
+// imports, or from the frontend's node_modules).
 
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { compileModule } from 'svelte/compiler';
 
 function target(spec: string, from: URL): string {
-	if (spec.startsWith('$lib/')) {
-		const path = spec.slice('$lib/'.length);
-		if (path.endsWith('.svelte')) throw new Error(`${spec}: only plain TypeScript modules can be imported here`);
-		return new URL(`../${path}${/\.[jt]s$/.test(path) ? '' : '.ts'}`, import.meta.url).href;
-	}
+	if (spec.endsWith('.svelte')) throw new Error(`${spec}: only plain TypeScript modules can be imported here`);
 	if (spec.startsWith('.')) return new URL(spec, from).href;
 	return import.meta.resolve(spec);
 }

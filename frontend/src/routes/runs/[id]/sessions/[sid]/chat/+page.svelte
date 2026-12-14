@@ -21,10 +21,10 @@
 	// session's events into bubbles, so this works for an autonomous agent too
 	// (its turns and tool calls read as a conversation with itself).
 	import { untrack } from 'svelte';
-	import { api, errorText } from '$lib/api';
-	import { getLogView } from '$lib/logView.svelte';
-	import ChatMessages from '$lib/components/ChatMessages.svelte';
-	import type { ChatBubble } from '$lib/types';
+	import { api, errorText } from '#lib/api.ts';
+	import { getLogView } from '#lib/logView.svelte.ts';
+	import ChatMessages from '#lib/components/ChatMessages.svelte';
+	import type { ChatBubble } from '#lib/types.ts';
 
 	const log = getLogView();
 	const runId = $derived(log.runId);

@@ -16,7 +16,7 @@
 
 <script lang="ts">
 	import { SwapIcon } from 'phosphor-svelte';
-	import { sysstat } from '$lib/sysstat.svelte';
+	import { sysstat } from '#lib/sysstat.svelte.ts';
 	import StatChip, { type Tier } from './StatChip.svelte';
 
 	// Swap usage. Informational only — swap fullness is NOT the same as

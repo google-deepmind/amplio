@@ -18,7 +18,7 @@
 	// ☰ for the phone drawer: one component, so both bars put it in the same
 	// place with the same look and the same ARIA.
 	import { ListIcon } from 'phosphor-svelte';
-	import { DRAWER_ID, navDrawer } from '$lib/navDrawer.svelte';
+	import { DRAWER_ID, navDrawer } from '#lib/navDrawer.svelte.ts';
 </script>
 
 <button

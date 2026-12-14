@@ -15,32 +15,34 @@
 -->
 
 <script lang="ts">
-	import { browser } from '$app/environment';
+	import { browser } from '$app/env';
 	import { tick } from 'svelte';
 	import { fade, fly } from 'svelte/transition';
-	import { api, errorText } from '$lib/api';
-	import { getRunStore } from '$lib/runContext.svelte';
-	import { pageTitle } from '$lib/title';
-	import type { ChatBubble, ChatFeed, PhaseCard, ChatUsage, SessionDTO } from '$lib/types';
-	import MessageBox from '$lib/components/MessageBox.svelte';
-	import SessionStateBadges from '$lib/components/SessionStateBadges.svelte';
-	import { ComposerState } from '$lib/composer.svelte';
-	import { deliver, type MessageOptions } from '$lib/composerSend';
-	import { serverSettings } from '$lib/serverSettings.svelte';
-	import { auth } from '$lib/auth.svelte';
-	import ChatMessages from '$lib/components/ChatMessages.svelte';
-	import StatusBadge from '$lib/components/StatusBadge.svelte';
-	import SessionStateIcons from '$lib/components/SessionStateIcons.svelte';
-	import { subagentTree } from '$lib/subagentTree';
-	import ArtifactBrowser from '$lib/components/ArtifactBrowser.svelte';
+	import { api, errorText, isTimeout } from '#lib/api.ts';
+	import { applyLiveFeed, phaseBoundaryOf, prependOlderPage, SingleFlight } from '#lib/chatWindow.ts';
+	import { Latest } from '#lib/refetch.ts';
+	import { getRunStore } from '#lib/runContext.svelte.ts';
+	import { pageTitle } from '#lib/title.ts';
+	import type { ChatBubble, ChatFeed, PhaseCard, ChatUsage, SessionDTO } from '#lib/types.ts';
+	import MessageBox from '#lib/components/MessageBox.svelte';
+	import SessionStateBadges from '#lib/components/SessionStateBadges.svelte';
+	import { ComposerState } from '#lib/composer.svelte.ts';
+	import { deliver, type MessageOptions } from '#lib/composerSend.ts';
+	import { serverSettings } from '#lib/serverSettings.svelte.ts';
+	import { auth } from '#lib/auth.svelte.ts';
+	import ChatMessages from '#lib/components/ChatMessages.svelte';
+	import StatusBadge from '#lib/components/StatusBadge.svelte';
+	import SessionStateIcons from '#lib/components/SessionStateIcons.svelte';
+	import { subagentTree } from '#lib/subagentTree.ts';
+	import ArtifactBrowser from '#lib/components/ArtifactBrowser.svelte';
 	import { goto } from '$app/navigation';
-	import { renderMarkdown } from '$lib/markdown';
-	import { logHref } from '$lib/logView.svelte';
+	import { renderMarkdown } from '#lib/markdown.ts';
+	import { logHref } from '#lib/logView.svelte.ts';
 	import { AndroidLogoIcon, FolderIcon, PathIcon, ScrollIcon } from 'phosphor-svelte';
-	import { iconForName } from '$lib/sessionIcon';
-	import { atLeast } from '$lib/viewport.svelte';
-	import { dismissKeyboardOnScroll } from '$lib/dismissKeyboardOnScroll';
-	import { toolIcon } from '$lib/toolIcon';
+	import { iconForName } from '#lib/sessionIcon.ts';
+	import { atLeast } from '#lib/viewport.svelte.ts';
+	import { dismissKeyboardOnScroll } from '#lib/dismissKeyboardOnScroll.ts';
+	import { toolIcon } from '#lib/toolIcon.ts';
 
 	const store = getRunStore();
 	const chatbotSession = $derived(store.detail?.sessions.find((s) => s.agent_type === 'chatbot'));
@@ -65,9 +67,28 @@
 	}
 	const indentStep = (level: number) => indentAt(level) - indentAt(level - 1);
 
+	const CHAT_PAGE_SIZE = 100;
+	// A chat load still unanswered after this long is abandoned. Loads run one at
+	// a time (SingleFlight), so a request that never returned would otherwise
+	// hold back every later refresh of the chat.
+	const CHAT_LOAD_TIMEOUT_MS = 30_000;
+	// After a timed-out load, the next try; an idle chatbot sends no update that
+	// would trigger one.
+	const CHAT_RETRY_MS = 5_000;
+	let retryTimer: ReturnType<typeof setTimeout> | undefined;
+	function cancelRetry() {
+		clearTimeout(retryTimer);
+		retryTimer = undefined;
+	}
 	let messages = $state<ChatBubble[]>([]);
 	let phaseCards = $state<PhaseCard[]>([]);
 	let usage = $state<ChatUsage | null>(null);
+	let hasMore = $state(false);
+	let nextBeforeStep = $state<number | null>(null);
+	let loadingOlder = $state(false);
+	let loadedOlder = false;
+	const chatLoad = new SingleFlight();
+	const latestOlder = new Latest();
 	// The live streaming assistant bubble. `step` is the call step the chunk
 	// carries (the assistant's own slot, T) so the preview renders in its
 	// chronological position — peers that arrive DURING generation land at T+1 and
@@ -136,12 +157,19 @@
 		};
 	}
 
-	async function load(sid: string) {
+	function requestLoad(runId: string, sid: string) {
+		void chatLoad.trigger((gen) => load(runId, sid, gen));
+	}
+
+	async function load(runId: string, sid: string, gen: number) {
+		cancelRetry(); // this load is the next try
 		try {
-			const feed = await api.getChat(store.runId, sid);
-			// A slower load for a prior session must not clobber the current one
-			// (fast session switch, or a session_bump racing the initial load).
-			if (sid !== chatbotSid) return;
+			const feed = await api.getChat(runId, sid, {
+				limit: CHAT_PAGE_SIZE,
+				signal: AbortSignal.timeout(CHAT_LOAD_TIMEOUT_MS)
+			});
+			// Ignore responses from a prior run/session after reset().
+			if (runId !== store.runId || sid !== chatbotSid || !chatLoad.isCurrent(gen)) return;
 			// Clear the streaming preview ONLY when the assistant's own message has
 			// finalized, so the live text swaps seamlessly into the committed one. A
 			// refetch triggered by a PEER message (operator / sub-agent) arriving
@@ -157,9 +185,17 @@
 			// rendered above a preview that was never retired: the same text twice,
 			// until a reload.
 			const finalized = previewFinalized(preview?.step ?? 0, feed);
-			messages = feed.messages;
 			phaseCards = feed.phase_cards;
 			usage = feed.usage;
+			const next = applyLiveFeed(
+				{ messages, hasMore, nextBeforeStep, loadedOlder },
+				feed,
+				loadedOlder || loadingOlder
+			);
+			messages = next.messages;
+			hasMore = next.hasMore;
+			nextBeforeStep = next.nextBeforeStep;
+			loadedOlder = next.loadedOlder;
 			// A successful refetch clears any stale transient-error banner (e.g. a
 			// brief UberProxy/network blip on a prior poll) — the chat is demonstrably
 			// healthy again. Without this the red banner sticks over a working chat.
@@ -175,7 +211,60 @@
 			await tick(); // let the bubbles render before measuring scrollHeight
 			maybeScroll();
 		} catch (e) {
-			error = errorText(e); // '' when unreachable (global banner covers it)
+			if (runId === store.runId && sid === chatbotSid && chatLoad.isCurrent(gen)) {
+				if (isTimeout(e)) {
+					error = 'Loading the chat timed out; trying again.';
+					cancelRetry();
+					retryTimer = setTimeout(() => {
+						retryTimer = undefined;
+						if (runId === store.runId && sid === chatbotSid && chatLoad.isCurrent(gen)) requestLoad(runId, sid);
+					}, CHAT_RETRY_MS);
+				} else {
+					error = errorText(e); // '' when unreachable (global banner covers it)
+				}
+			}
+		}
+	}
+
+	async function loadOlder() {
+		const runId = store.runId;
+		const sid = chatbotSid;
+		const requestedBeforeStep = nextBeforeStep;
+		if (!runId || !sid || !hasMore || requestedBeforeStep === null || loadingOlder) return;
+		const isCurrent = latestOlder.start(`${runId}:${sid}`);
+		loadingOlder = true;
+		try {
+			const older = await api.getChat(runId, sid, {
+				limit: CHAT_PAGE_SIZE,
+				beforeStep: requestedBeforeStep,
+				signal: AbortSignal.timeout(CHAT_LOAD_TIMEOUT_MS)
+			});
+			if (runId !== store.runId || sid !== chatbotSid || !isCurrent()) return;
+			const sc = scrollEl;
+			const prevHeight = sc?.scrollHeight ?? 0;
+			const prevTop = sc?.scrollTop ?? 0;
+			const prevLen = messages.length;
+			const next = prependOlderPage(
+				{ messages, hasMore, nextBeforeStep, loadedOlder },
+				older,
+				phaseBoundaryOf(phaseCards),
+				requestedBeforeStep
+			);
+			messages = next.messages;
+			hasMore = next.hasMore;
+			nextBeforeStep = next.nextBeforeStep;
+			loadedOlder = next.loadedOlder;
+			error = '';
+			if (sc && messages.length > prevLen) {
+				await tick();
+				sc.scrollTop = prevTop + (sc.scrollHeight - prevHeight);
+			}
+		} catch (e) {
+			if (runId === store.runId && sid === chatbotSid && isCurrent()) {
+				error = isTimeout(e) ? 'Loading older messages timed out.' : errorText(e);
+			}
+		} finally {
+			if (isCurrent()) loadingOlder = false;
 		}
 	}
 
@@ -294,7 +383,7 @@
 	// Same threshold, same firing point — body is overflow:hidden, so there is
 	// no root scrollbar for the two measurements to disagree about.
 	// Created at the top level, not inside the $derived: a query built during a
-	// reaction never subscribes it (see $lib/viewport.svelte.ts).
+	// reaction never subscribes it (see #lib/viewport.svelte.ts).
 	const sidePanelRoom = atLeast(SIDE_PANEL_MIN);
 	const panelMode = $derived(sidePanelRoom.current);
 	// The aside renders when there's room AND something to show — either ambient
@@ -504,27 +593,34 @@
 	}
 
 	$effect(() => {
+		const runId = store.runId;
 		const sid = chatbotSid;
+		chatLoad.reset();
+		latestOlder.reset();
 		messages = [];
 		phaseCards = [];
+		hasMore = false;
+		nextBeforeStep = null;
+		loadingOlder = false;
+		loadedOlder = false;
 		preview = null;
 		compacting = false;
 		error = '';
 		pinned = true;
 		composerState.reset();
-		if (!sid) return;
-		load(sid);
+		if (!runId || !sid) return;
+		requestLoad(runId, sid);
 		const off = store.on((ev) => {
 			// refetch_all is the (re)connection prime (global, no session_id). Use
 			// it to recover after a dropped SSE / server restart — an idle chatbot
 			// emits no session_bump, so this is the only reload signal then.
 			if (ev.kind === 'refetch_all') {
-				load(sid);
+				requestLoad(runId, sid);
 				return;
 			}
 			if (ev.session_id !== sid) return;
 			if (ev.kind === 'session_bump') {
-				load(sid); // load() clears the preview once the real message is in
+				requestLoad(runId, sid); // load() clears the preview once the real message is in
 			} else if (ev.kind === 'stream_chunk') {
 				preview = appendChunk(preview, ev.step ?? 0, ev.text_delta ?? '', ev.thoughts_delta ?? '');
 				maybeScroll();
@@ -536,7 +632,12 @@
 				maybeScroll();
 			}
 		});
-		return () => off();
+		return () => {
+			off();
+			cancelRetry();
+			chatLoad.reset();
+			latestOlder.reset();
+		};
 	});
 
 	// Scrollport height as the ResizeObserver last saw it. Measured against it, a
@@ -754,6 +855,19 @@
 				</div>
 			{/each}
 
+			{#if hasMore}
+				<div class="load-older-wrap">
+					<button
+						type="button"
+						class="load-older"
+						disabled={loadingOlder}
+						onclick={loadOlder}
+					>
+						{loadingOlder ? 'Loading older messages…' : 'Load older messages'}
+					</button>
+				</div>
+			{/if}
+
 			<!-- The transcript itself (bubbles + tool pills + the tool-detail modal)
 			     lives in <ChatMessages>, shared verbatim with the read-only session-log
 			     viewer. This page keeps only what is live: the scroll container and its
@@ -768,7 +882,7 @@
 				{working}
 			/>
 
-			{#if messages.length === 0 && optimistic.length === 0 && !preview && !compacting && phaseCards.length === 0}
+			{#if messages.length === 0 && optimistic.length === 0 && !preview && !compacting && phaseCards.length === 0 && !hasMore}
 				<p class="dim">No messages yet.</p>
 			{/if}
 		</div>
@@ -1331,6 +1445,28 @@
 		align-items: center;
 		gap: 0.25rem;
 		align-self: center;
+	}
+	.load-older-wrap {
+		display: flex;
+		justify-content: center;
+		padding: 0.25rem 0 0.4rem;
+	}
+	.load-older {
+		font-size: var(--fs-sm);
+		padding: 0.3rem 0.85rem;
+		border-radius: var(--radius-pill);
+		border: 1px solid var(--border);
+		background: var(--bg-elev);
+		color: var(--text-dim);
+		cursor: pointer;
+	}
+	.load-older:hover:not(:disabled) {
+		color: var(--text);
+		border-color: var(--accent-dim);
+	}
+	.load-older:disabled {
+		opacity: 0.6;
+		cursor: default;
 	}
 	.scroll::-webkit-scrollbar {
 		display: none;

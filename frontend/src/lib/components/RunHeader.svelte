@@ -15,10 +15,10 @@
 -->
 
 <script lang="ts">
-	import type { RunStore } from '$lib/runContext.svelte';
-	import type { RunSummary } from '$lib/types';
+	import type { RunStore } from '#lib/runContext.svelte.ts';
+	import type { RunSummary } from '#lib/types.ts';
 	import RunCard from './RunCard.svelte';
-	import { viewport } from '$lib/viewport.svelte';
+	import { viewport } from '#lib/viewport.svelte.ts';
 
 	// Run-page header: renders the unified <RunCard> in non-linkable mode
 	// (the page IS this run; clicking the title would go nowhere). The card

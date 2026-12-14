@@ -46,7 +46,7 @@
 	color-scheme: dark;
 }
 
-/* Phone. In sync with PHONE_MAX in $lib/viewport.svelte.ts. Global phone
+/* Phone. In sync with PHONE_MAX in #lib/viewport.svelte.ts. Global phone
    behaviour that must beat the base rules sits in the block at the end. */
 @media (max-width: 640px) {
 	:root {

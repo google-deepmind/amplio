@@ -21,7 +21,7 @@
  the provider's own, verbatim; the explanation is plain text (never markdown).
 -->
 <script lang="ts">
-	import type { Refusal } from '$lib/types';
+	import type { Refusal } from '#lib/types.ts';
 	import { ProhibitIcon } from 'phosphor-svelte';
 
 	let { refusal }: { refusal: Refusal } = $props();

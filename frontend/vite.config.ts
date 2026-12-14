@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { sveltePhosphorOptimize } from 'phosphor-svelte/vite';
 import { defineConfig } from 'vite';
@@ -22,7 +23,30 @@ export default defineConfig({
 	// sveltePhosphorOptimize rewrites barrel `import { X } from 'phosphor-svelte'`
 	// to per-icon subpaths so only used icons are bundled (otherwise the whole
 	// ~8MB icon dataset is pulled in).
-	plugins: [sveltekit(), sveltePhosphorOptimize()],
+	plugins: [
+		sveltekit({
+			compilerOptions: {
+				// Force runes mode for the project, except for libraries.
+				runes: ({ filename }) => (filename.split(/[/\\]/).includes('node_modules') ? undefined : true)
+			},
+			// SPA: a single index.html fallback + hashed assets, embedded into the Go
+			// server via go:embed. Output goes to the git-ignored webdist/client
+			// subdir (the adapter wipes its output dir on each build, so the embed
+			// anchor webdist/README.md lives one level up and survives).
+			adapter: adapter({
+				pages: '../internal/server/webdist/client',
+				assets: '../internal/server/webdist/client',
+				fallback: 'index.html',
+				precompress: false,
+				strict: false
+			}),
+			paths: { relative: true },
+			// SvelteKit 3 polls for a new deployment every hour by default. Nothing
+			// here reads `updated`, and SvelteKit 2 didn't poll, so keep it off.
+			version: { pollInterval: 0 }
+		}),
+		sveltePhosphorOptimize()
+	],
 	server: {
 		proxy: {
 			// Dev: forward API + SSE to a locally running `amplio serve`

@@ -15,13 +15,13 @@
 -->
 
 <script lang="ts">
-	import { api } from '$lib/api';
+	import { api } from '#lib/api.ts';
 	import { tick } from 'svelte';
 	import { beforeNavigate, goto } from '$app/navigation';
-	import { updates } from '$lib/updates.svelte';
-	import { auth } from '$lib/auth.svelte';
-	import { timeAgo, formatLocale } from '$lib/time';
-	import type { RunSummary } from '$lib/types';
+	import { updates } from '#lib/updates.svelte.ts';
+	import { auth } from '#lib/auth.svelte.ts';
+	import { timeAgo, formatLocale } from '#lib/time.ts';
+	import type { RunSummary } from '#lib/types.ts';
 	import StatusBadge from './StatusBadge.svelte';
 	import {
 		StarIcon,
@@ -42,13 +42,13 @@
 		TrashIcon,
 		CheckIcon
 	} from 'phosphor-svelte';
-	import { iconForName } from '$lib/sessionIcon';
-	import { setRunPrefill } from '$lib/runPrefill.svelte';
+	import { iconForName } from '#lib/sessionIcon.ts';
+	import { setRunPrefill } from '#lib/runPrefill.svelte.ts';
 	import { EditorIcon, WorkspaceNameModal } from './internal';
 	import GradePicker from './GradePicker.svelte';
 	import MenuSheet from './MenuSheet.svelte';
-	import { menuKeys, popover } from '$lib/dismiss';
-	import { viewport, atLeast } from '$lib/viewport.svelte';
+	import { menuKeys, popover } from '#lib/dismiss.ts';
+	import { viewport, atLeast } from '#lib/viewport.svelte.ts';
 
 	// Unified run card. The dashboard renders a list of these (linkable=true,
 	// title is a navigation <a>); the run page renders one (linkable=false,

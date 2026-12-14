@@ -250,5 +250,5 @@ func (s *Server) Handler() http.Handler {
 	s.registerInternalRoutes(mux)
 
 	mux.Handle("/", s.staticHandler())
-	return mux
+	return withGzip(mux)
 }

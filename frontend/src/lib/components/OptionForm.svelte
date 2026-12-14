@@ -23,7 +23,7 @@
 	import { RepeatIcon, SealCheckIcon } from 'phosphor-svelte';
 	import VerifyForm, { newVerifyFields } from './VerifyForm.svelte';
 	import LoopForm, { newLoopFields } from './LoopForm.svelte';
-	import type { ComposerState, Option } from '$lib/composer.svelte';
+	import type { ComposerState, Option } from '#lib/composer.svelte.ts';
 
 	let {
 		composer,

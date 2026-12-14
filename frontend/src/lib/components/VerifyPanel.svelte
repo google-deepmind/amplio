@@ -19,12 +19,12 @@
 	// and history (GET .../verify), and, with the token, the verification form
 	// to turn it on, change it or clear it, without sending a message.
 	import { SealCheckIcon } from 'phosphor-svelte';
-	import { api, errorText } from '$lib/api';
-	import { auth } from '$lib/auth.svelte';
-	import { formatTimestamp } from '$lib/time';
-	import { verifyRequest, roundsText, type VerifyFields } from '$lib/composerOptions';
-	import { changeDetail, changeText, labelOf, verifyActive, verifyState } from '$lib/verifyText';
-	import type { SessionDTO, VerifyReport } from '$lib/types';
+	import { api, errorText } from '#lib/api.ts';
+	import { auth } from '#lib/auth.svelte.ts';
+	import { formatTimestamp } from '#lib/time.ts';
+	import { verifyRequest, roundsText, type VerifyFields } from '#lib/composerOptions.ts';
+	import { changeDetail, changeText, labelOf, verifyActive, verifyState } from '#lib/verifyText.ts';
+	import type { SessionDTO, VerifyReport } from '#lib/types.ts';
 	import VerifyForm, { newVerifyFields } from './VerifyForm.svelte';
 	import InspectSection from './InspectSection.svelte';
 

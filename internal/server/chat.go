@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -102,10 +103,33 @@ type chatUsage struct {
 	TotalTokens      int `json:"total_tokens"`
 }
 
+const (
+	// defaultChatLimit is the page size when a caller supplies ?before_step
+	// without an explicit ?limit.
+	defaultChatLimit = 100
+	// maxChatLimit caps a client-supplied ?limit on paginated /chat requests.
+	maxChatLimit = 1000
+)
+
 type chatFeed struct {
-	Messages   []chatBubble `json:"messages"`
-	PhaseCards []phaseCard  `json:"phase_cards"`
-	Usage      *chatUsage   `json:"usage"`
+	Messages       []chatBubble `json:"messages"`
+	PhaseCards     []phaseCard  `json:"phase_cards"`
+	Usage          *chatUsage   `json:"usage"`
+	HasMore        bool         `json:"has_more,omitempty"`
+	NextBeforeStep int          `json:"next_before_step,omitempty"`
+}
+
+func parseOptionalIntQuery(r *http.Request, key string) (int, bool, error) {
+	q := r.URL.Query()
+	if !q.Has(key) {
+		return 0, false, nil
+	}
+	v := q.Get(key)
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return 0, false, fmt.Errorf("invalid %s=%q: want an integer", key, v)
+	}
+	return n, true, nil
 }
 
 // handleChat projects a session into the chat view: rolled-up phase cards plus
@@ -113,17 +137,21 @@ type chatFeed struct {
 // agent/environment messages), excluding tool-result bodies and other
 // non-conversational events.
 //
-// Two modes:
+// Three modes:
 //
-//   - LIVE (no range params): everything at or below the phase boundary is
-//     rolled into cards and omitted from the bubbles, so a long chat stays
-//     bounded. This is what the chat page renders.
+//   - LIVE (no range or pagination params): everything at or below the phase
+//     boundary is rolled into cards and omitted from the bubbles (pushed down
+//     to SQLite via StartStep = boundary+1).
+//   - PAGINATED LIVE (?limit=N and optional ?before_step=S): returns the newest
+//     N projected bubbles (aligned to whole step boundaries so calls and
+//     results are never split), walking backward in indexed step windows so
+//     even multi-thousand-step unphased sessions answer in milliseconds.
 //   - RANGED (from_step/to_step): the read-only session-log viewer browsing ONE
 //     phase. No rollup, no cards (the client already has the phase index from
 //     the trajectory endpoint), and no usage — a historical slice has no
 //     "latest turn".
 //
-// The projection itself is identical in both modes and works for any session,
+// The projection itself is identical in all modes and works for any session,
 // not just a chatbot: an autonomous agent's turns render as the same bubbles.
 // Tool results are pinned to their call's step (see docs/internals/step_model.md), so a
 // range never splits a call from its result.
@@ -133,28 +161,201 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	from, to := stepRange(r)
 	ranged := from != nil || to != nil
 
+	limit, hasLimit, err := parseOptionalIntQuery(r, "limit")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if hasLimit {
+		if limit <= 0 {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("invalid limit=%d: want positive integer", limit))
+			return
+		}
+		if limit > maxChatLimit {
+			limit = maxChatLimit
+		}
+	}
+	beforeStepVal, hasBefore, err := parseOptionalIntQuery(r, "before_step")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	if !ranged && (hasLimit || hasBefore) {
+		if !hasLimit {
+			limit = defaultChatLimit
+		}
+		var beforeStep *int
+		if hasBefore {
+			beforeStep = &beforeStepVal
+		}
+		s.handleChatPaginated(w, r, id, sid, limit, beforeStep)
+		return
+	}
+
 	boundary := -1 // ranged: nothing is rolled up, so nothing is skipped below
 	cards := []phaseCard{}
+	filter := db.EventFilter{StartStep: from, EndStep: to}
 	if !ranged {
 		var c []phaseCard
 		boundary, c = s.phaseState(r.Context(), id, sid)
 		if c != nil {
 			cards = c
 		}
+		if boundary >= 0 {
+			lo := boundary + 1
+			filter.StartStep = &lo
+		}
 	}
-	recs, err := s.store.GetEvents(r.Context(), id, sid, db.EventFilter{StartStep: from, EndStep: to})
+	recs, err := s.store.GetEvents(r.Context(), id, sid, filter)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	// One read for the whole feed. A failure here is not fatal: the rewrites are
-	// an optional overlay, and a chat that renders without them is still correct.
-	rewrites, err := s.store.ListResponseRewrites(r.Context(), id, sid)
-	if err != nil {
-		slog.Warn("chat: response rewrites unavailable", "run_id", id, "session_id", sid, "error", err)
-		rewrites = nil
+	rewrites := s.chatRewrites(r.Context(), id, sid)
+	stale := &staleVerdicts{store: s.store, runID: id, sessionID: sid}
+	msgs := s.projectChatBubbles(r.Context(), recs, boundary, rewrites, stale)
+
+	// Latest assistant turn's usage drives the LIVE status-bar token count. A
+	// ranged (historical) slice has no "latest turn" to report, so it stays nil.
+	var usage *chatUsage
+	if !ranged {
+		usage, _ = latestChatUsage(recs)
 	}
 
+	writeJSON(w, http.StatusOK, chatFeed{Messages: msgs, PhaseCards: cards, Usage: usage})
+}
+
+func (s *Server) handleChatPaginated(w http.ResponseWriter, r *http.Request, id, sid string, limit int, beforeStep *int) {
+	ctx := r.Context()
+	boundary, c := s.phaseState(ctx, id, sid)
+	cards := []phaseCard{}
+	if beforeStep == nil && c != nil {
+		cards = c
+	}
+
+	minStep := 0
+	if boundary >= 0 {
+		minStep = boundary + 1
+	}
+
+	var upperStep int
+	if beforeStep != nil {
+		upperStep = *beforeStep - 1
+	} else {
+		tail, err := s.store.GetTailEvent(ctx, id, sid)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if tail == nil {
+			writeJSON(w, http.StatusOK, chatFeed{Messages: []chatBubble{}, PhaseCards: cards})
+			return
+		}
+		upperStep = tail.Step
+	}
+	if upperStep < minStep {
+		writeJSON(w, http.StatusOK, chatFeed{Messages: []chatBubble{}, PhaseCards: cards})
+		return
+	}
+
+	rewrites := s.chatRewrites(ctx, id, sid)
+	stale := &staleVerdicts{store: s.store, runID: id, sessionID: sid}
+
+	// Walk backward in indexed step windows (idx_event_step) until we have at
+	// least `limit` projected bubbles PLUS at least one projected bubble at an
+	// older step (proving has_more without a separate count query and without
+	// false positives from non-bubble events like step 0's bootstrap), or until
+	// we reach `minStep`.
+	win := max(limit+32, 64)
+	hi := upperStep
+	var chunks [][]chatBubble // newest chunk first
+	var usage *chatUsage
+	usageResolved := beforeStep != nil
+	got := 0
+	cutStep := -1
+	hasOlderBubble := false
+	for hi >= minStep && !hasOlderBubble {
+		lo := max(minStep, hi-win+1)
+		recs, err := s.store.GetEvents(ctx, id, sid, db.EventFilter{StartStep: &lo, EndStep: &hi})
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if !usageResolved {
+			if u, found := latestChatUsage(recs); found {
+				usage = u
+				usageResolved = true
+			}
+		}
+		chunk := s.projectChatBubbles(ctx, recs, boundary, rewrites, stale)
+		if len(chunk) > 0 {
+			if got < limit && got+len(chunk) >= limit {
+				need := limit - got
+				cutStep = chunk[len(chunk)-need].Step
+			}
+			chunks = append(chunks, chunk)
+			got += len(chunk)
+			if cutStep >= 0 && chunk[0].Step < cutStep {
+				hasOlderBubble = true
+			}
+		}
+		hi = lo - 1
+		if win < 4096 {
+			win *= 2
+		}
+	}
+
+	all := make([]chatBubble, 0, got)
+	for i := len(chunks) - 1; i >= 0; i-- {
+		all = append(all, chunks[i]...)
+	}
+
+	msgs := all
+	hasMore := false
+	nextBeforeStep := 0
+	if len(all) > limit {
+		cut := len(all) - limit
+		alignStep := all[cut].Step
+		// Keep the whole alignStep together so a step (and its tool calls) is
+		// never split across pages.
+		for cut > 0 && all[cut-1].Step == alignStep {
+			cut--
+		}
+		if cut > 0 {
+			msgs = all[cut:]
+			hasMore = true
+			nextBeforeStep = msgs[0].Step
+		}
+	}
+
+	writeJSON(w, http.StatusOK, chatFeed{
+		Messages:       msgs,
+		PhaseCards:     cards,
+		Usage:          usage,
+		HasMore:        hasMore,
+		NextBeforeStep: nextBeforeStep,
+	})
+}
+
+// chatRewrites loads the optional conclusion rewrites for a session. A failure
+// is non-fatal: a chat that renders without them is still correct.
+func (s *Server) chatRewrites(ctx context.Context, id, sid string) map[int]db.ResponseRewriteRecord {
+	rewrites, err := s.store.ListResponseRewrites(ctx, id, sid)
+	if err != nil {
+		slog.Warn("chat: response rewrites unavailable", "run_id", id, "session_id", sid, "error", err)
+		return nil
+	}
+	return rewrites
+}
+
+func (s *Server) projectChatBubbles(
+	ctx context.Context,
+	recs []db.EventRecord,
+	boundary int,
+	rewrites map[int]db.ResponseRewriteRecord,
+	stale *staleVerdicts,
+) []chatBubble {
 	// A tool call is "done" once any tool_result for its id exists in the session;
 	// errored if that result carried the tool's IsError flag.
 	completed := make(map[string]bool)
@@ -168,7 +369,6 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	stale := &staleVerdicts{store: s.store, runID: id, sessionID: sid}
 	msgs := make([]chatBubble, 0, len(recs))
 	for _, rec := range recs {
 		if rec.Step <= boundary {
@@ -177,7 +377,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		switch ev := rec.Event.(type) {
 		case *event.UserEvent:
 			if ev.Outcome != nil {
-				msgs = append(msgs, stale.bubble(r.Context(), rec, ev.Outcome))
+				msgs = append(msgs, stale.bubble(ctx, rec, ev.Outcome))
 				continue
 			}
 			// The harness writes user-role nudges too (conclusion checks such as
@@ -249,7 +449,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			// Tool results stay out of the chat, but a conclude call's result
 			// that tells what the verifier said is the verdict the session got.
 			if ev.Outcome != nil {
-				msgs = append(msgs, stale.bubble(r.Context(), rec, ev.Outcome))
+				msgs = append(msgs, stale.bubble(ctx, rec, ev.Outcome))
 			}
 		case *event.LoopEvent:
 			// A loop was set, changed or ended: amplio's note, not a turn.
@@ -279,21 +479,25 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	// Latest assistant turn's usage drives the LIVE status-bar token count. A
-	// ranged (historical) slice has no "latest turn" to report, so it stays nil.
-	var usage *chatUsage
-	for i := len(recs) - 1; !ranged && i >= 0; i-- {
+	return msgs
+}
+
+// latestChatUsage returns the newest assistant turn's token usage and reports
+// whether an assistant event was found at all (so callers walking backward
+// across step windows stop at a newest turn that carried nil usage rather than
+// falling back to an older turn).
+func latestChatUsage(recs []db.EventRecord) (*chatUsage, bool) {
+	for i := len(recs) - 1; i >= 0; i-- {
 		a, ok := recs[i].Event.(*event.AssistantEvent)
 		if !ok {
 			continue
 		}
 		if a.Usage != nil {
-			usage = &chatUsage{a.Usage.PromptTokens, a.Usage.CompletionTokens, a.Usage.TotalTokens}
+			return &chatUsage{a.Usage.PromptTokens, a.Usage.CompletionTokens, a.Usage.TotalTokens}, true
 		}
-		break // newest assistant event (with or without usage)
+		return nil, true
 	}
-
-	writeJSON(w, http.StatusOK, chatFeed{Messages: msgs, PhaseCards: cards, Usage: usage})
+	return nil, false
 }
 
 // phaseState returns the phase boundary (events at or before it are rolled into

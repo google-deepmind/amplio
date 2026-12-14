@@ -18,18 +18,18 @@
 	import '../app.css';
 	import { onMount, untrack } from 'svelte';
 	import { page } from '$app/state';
-	import { auth } from '$lib/auth.svelte';
-	import { api } from '$lib/api';
-	import { sysstat } from '$lib/sysstat.svelte';
-	import { serverSettings } from '$lib/serverSettings.svelte';
-	import { serverHealth } from '$lib/serverHealth.svelte';
-	import { updates } from '$lib/updates.svelte';
-	import { runsStore } from '$lib/runsStore.svelte';
-	import { setFavicon } from '$lib/favicon';
-	import { trackKeyboard } from '$lib/keyboard.svelte';
-	import { isHomePath, isRunPath } from '$lib/route';
-	import TopBanner from '$lib/components/TopBanner.svelte';
-	import ServerStatusBanner from '$lib/components/ServerStatusBanner.svelte';
+	import { auth } from '#lib/auth.svelte.ts';
+	import { api } from '#lib/api.ts';
+	import { sysstat } from '#lib/sysstat.svelte.ts';
+	import { serverSettings } from '#lib/serverSettings.svelte.ts';
+	import { serverHealth } from '#lib/serverHealth.svelte.ts';
+	import { updates } from '#lib/updates.svelte.ts';
+	import { runsStore } from '#lib/runsStore.svelte.ts';
+	import { setFavicon } from '#lib/favicon.ts';
+	import { trackKeyboard } from '#lib/keyboard.svelte.ts';
+	import { isHomePath, isRunPath } from '#lib/route.ts';
+	import TopBanner from '#lib/components/TopBanner.svelte';
+	import ServerStatusBanner from '#lib/components/ServerStatusBanner.svelte';
 
 	let { children } = $props();
 

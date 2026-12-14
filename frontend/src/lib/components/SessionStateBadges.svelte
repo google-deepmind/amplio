@@ -20,10 +20,10 @@
 	// and its loops (lib/sessionState words them). Nothing when neither
 	// applies. Phone: the loops badge keeps only its icon and count.
 	import { RepeatIcon, SealCheckIcon } from 'phosphor-svelte';
-	import { serverSettings } from '$lib/serverSettings.svelte';
-	import { formatAhead, formatWhen } from '$lib/loopSchedule';
-	import { activeLoops, loopsLabel, shownVerify, verifyBadge, verifyLabel } from '$lib/sessionState';
-	import type { SessionDTO } from '$lib/types';
+	import { serverSettings } from '#lib/serverSettings.svelte.ts';
+	import { formatAhead, formatWhen } from '#lib/loopSchedule.ts';
+	import { activeLoops, loopsLabel, shownVerify, verifyBadge, verifyLabel } from '#lib/sessionState.ts';
+	import type { SessionDTO } from '#lib/types.ts';
 
 	let { runId, session }: { runId: string; session: SessionDTO } = $props();
 

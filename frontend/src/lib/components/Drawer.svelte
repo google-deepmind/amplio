@@ -23,12 +23,12 @@
 	import { EyeIcon, XIcon } from 'phosphor-svelte';
 	import { beforeNavigate } from '$app/navigation';
 	import { page } from '$app/state';
-	import { auth } from '$lib/auth.svelte';
-	import { DRAWER_ID, navDrawer } from '$lib/navDrawer.svelte';
-	import { globalDestinations, isCurrent } from '$lib/route';
-	import { isBackdropClick } from '$lib/dialog';
-	import { runsStore } from '$lib/runsStore.svelte';
-	import { updates } from '$lib/updates.svelte';
+	import { auth } from '#lib/auth.svelte.ts';
+	import { DRAWER_ID, navDrawer } from '#lib/navDrawer.svelte.ts';
+	import { globalDestinations, isCurrent } from '#lib/route.ts';
+	import { isBackdropClick } from '#lib/dialog.ts';
+	import { runsStore } from '#lib/runsStore.svelte.ts';
+	import { updates } from '#lib/updates.svelte.ts';
 
 	let { children }: { children?: Snippet } = $props();
 

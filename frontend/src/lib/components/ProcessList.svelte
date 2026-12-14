@@ -25,12 +25,12 @@
 	// stream. The page therefore shows the sample's age instead of implying it is
 	// live, and stops polling when the tab is hidden — a scan costs real syscalls
 	// and nobody should pay for a forgotten background tab.
-	import { api, errorText } from '$lib/api';
-	import { auth } from '$lib/auth.svelte';
-	import { formatElapsed } from '$lib/time';
-	import { serverSettings } from '$lib/serverSettings.svelte';
-	import type { ProcessNode, ProcessSnapshot } from '$lib/types';
-	import { viewport } from '$lib/viewport.svelte';
+	import { api, errorText } from '#lib/api.ts';
+	import { auth } from '#lib/auth.svelte.ts';
+	import { formatElapsed } from '#lib/time.ts';
+	import { serverSettings } from '#lib/serverSettings.svelte.ts';
+	import type { ProcessNode, ProcessSnapshot } from '#lib/types.ts';
+	import { viewport } from '#lib/viewport.svelte.ts';
 	import { SvelteSet } from 'svelte/reactivity';
 	import {
 		ArrowClockwiseIcon,

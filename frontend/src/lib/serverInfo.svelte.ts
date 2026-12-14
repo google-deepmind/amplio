@@ -22,7 +22,7 @@
 // Fetched at most once per page load from the open /api/about, then cached: a
 // server cannot change its OS while it is running.
 
-import { api } from "$lib/api";
+import { api } from "#lib/api.ts";
 
 class ServerInfo {
   platform = $state<string | null>(null); // null = not asked yet / unreachable

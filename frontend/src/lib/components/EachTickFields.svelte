@@ -18,8 +18,8 @@
 	// "Verify each tick": a checkbox that reveals the verification form's fields
 	// and what verifying every tick means. LoopForm embeds it, and so does the
 	// Inspector's editor for a rule the loop form doesn't write.
-	import { serverSettings } from '$lib/serverSettings.svelte';
-	import { tickCostNote, validateVerify, type VerifyFields } from '$lib/composerOptions';
+	import { serverSettings } from '#lib/serverSettings.svelte.ts';
+	import { tickCostNote, validateVerify, type VerifyFields } from '#lib/composerOptions.ts';
 	import VerifyFieldset, { TICK_CRITERIA } from './VerifyFieldset.svelte';
 
 	let {

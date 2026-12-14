@@ -211,6 +211,8 @@ export interface ChatFeed {
   messages: ChatBubble[];
   phase_cards: PhaseCard[];
   usage: ChatUsage | null;
+  has_more?: boolean;
+  next_before_step?: number;
 }
 
 export interface SessionDTO {

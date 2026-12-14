@@ -17,12 +17,12 @@
 <script lang="ts">
 	import { EyeIcon } from 'phosphor-svelte';
 	import { page } from '$app/state';
-	import { runsStore } from '$lib/runsStore.svelte';
-	import { updates } from '$lib/updates.svelte';
-	import { auth } from '$lib/auth.svelte';
-	import { sysstat } from '$lib/sysstat.svelte';
-	import { viewport } from '$lib/viewport.svelte';
-	import { globalDestinations, isRunPath } from '$lib/route';
+	import { runsStore } from '#lib/runsStore.svelte.ts';
+	import { updates } from '#lib/updates.svelte.ts';
+	import { auth } from '#lib/auth.svelte.ts';
+	import { sysstat } from '#lib/sysstat.svelte.ts';
+	import { viewport } from '#lib/viewport.svelte.ts';
+	import { globalDestinations, isRunPath } from '#lib/route.ts';
 	import { GcertChip, INTERNAL } from './internal';
 	import CpuChip from './CpuChip.svelte';
 	import MemChip from './MemChip.svelte';
@@ -51,7 +51,7 @@
 	     brand + status chips stay aligned with the content column instead of
 	     drifting to the screen corners; on narrower screens both layers
 	     collapse to the same width so the seam is invisible. -->
-	<!-- The entries come from $lib/route, which the phone drawer reads too. -->
+	<!-- The entries come from #lib/route.ts, which the phone drawer reads too. -->
 	{#snippet navItems()}
 		{#each destinations as d (d.href)}
 			<a href={d.href} class="nav-item" title={d.title}>

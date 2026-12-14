@@ -61,9 +61,15 @@ export function globalDestinations(activeCount: number, unreadCount: number, rea
 	return readonly ? all.filter((d) => d.href === '/about') : all;
 }
 
-/** Whether `url` is the page `href` leads to (the dashboard's ?filter included). */
-export function isCurrent(href: string, url: URL): boolean {
-	const to = new URL(href, url);
+/**
+ * Whether `url` is the page `href` leads to (the dashboard's ?filter included).
+ * It takes page.url, which SvelteKit types as a read-only URL.
+ */
+export function isCurrent(
+	href: string,
+	url: Pick<URL, 'href' | 'pathname'> & { readonly searchParams: Pick<URLSearchParams, 'get'> }
+): boolean {
+	const to = new URL(href, url.href);
 	if (to.pathname !== url.pathname) return false;
 	return to.pathname !== '/' || to.searchParams.get('filter') === url.searchParams.get('filter');
 }

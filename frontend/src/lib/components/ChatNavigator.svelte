@@ -31,10 +31,10 @@
 	//   3. Exactly one dot is selected at a time, and selection is binary. A
 	//      gradient (the fisheye pattern) is what makes it ambiguous which one
 	//      you are about to get.
-	import type { ChatBubble } from '$lib/types';
+	import type { ChatBubble } from '#lib/types.ts';
 	import { SparkleIcon, GraphIcon, ChatCircleIcon, BellIcon, SealCheckIcon } from 'phosphor-svelte';
-	import { viewport } from '$lib/viewport.svelte';
-	import { formatMinute } from '$lib/time';
+	import { viewport } from '#lib/viewport.svelte.ts';
+	import { formatMinute } from '#lib/time.ts';
 
 	let {
 		messages,
@@ -272,14 +272,23 @@
 	// offsets are what made an earlier version depend on offsetParent, which the
 	// host's positioning could silently change. Rects are viewport-relative and
 	// therefore never stale.
+	let syncRaf = 0;
+	function scheduleSyncHere() {
+		if (syncRaf) return;
+		syncRaf = requestAnimationFrame(() => {
+			syncRaf = 0;
+			syncHere();
+		});
+	}
+
 	function syncHere() {
 		const sc = scrollEl;
 		if (!sc || !segments.length) return;
 		const box = (scroller ?? sc).getBoundingClientRect();
-		// One query per scroll rather than one per segment; the map is local, so
-		// there is nothing to keep in sync.
+		// Segments are operator turns (rendered as `.row.user[data-eid]`), so
+		// scope the query to those instead of scanning every bubble in the DOM.
 		const byEid = new Map<string, Element>();
-		for (const n of sc.querySelectorAll('[data-eid]')) {
+		for (const n of sc.querySelectorAll('.row.user[data-eid]')) {
 			const id = n.getAttribute('data-eid');
 			if (id) byEid.set(id, n);
 		}
@@ -300,13 +309,13 @@
 		if (!el) return;
 		const sc = phone ? scrollerOf(el) : el;
 		scroller = sc;
-		syncHere();
+		scheduleSyncHere();
 		// Height only — it decides how many dots fit, nothing about placement.
 		viewportH = el.clientHeight;
 		const onScroll = () => {
 			// While scrubbing the finger decides "here" (see endScrub), and
-			// syncHere costs a rect per segment.
-			if (scrubIdx === null) syncHere();
+			// syncHere costs a rect per segment, so coalesce per animation frame.
+			if (scrubIdx === null) scheduleSyncHere();
 			if (phone) revealOnScroll();
 		};
 		sc.addEventListener('scroll', onScroll, { passive: true });
@@ -343,6 +352,10 @@
 			sc.removeEventListener('wheel', wheel);
 			ro.disconnect();
 			endScrub();
+			if (syncRaf) {
+				cancelAnimationFrame(syncRaf);
+				syncRaf = 0;
+			}
 			if (fadeTimer) clearTimeout(fadeTimer);
 			railOn = false;
 		};
@@ -496,11 +509,13 @@
 		hereIdx = i;
 	}
 
-	// A new turn (or a switch between views) moves every dot.
+	// A new turn (or a switch between views) moves every dot. Defer to the next
+	// animation frame rather than a microtask so we don't force a synchronous
+	// layout right after a bulk DOM insert.
 	$effect(() => {
 		void messages.length;
 		centres = [];
-		queueMicrotask(syncHere);
+		scheduleSyncHere();
 	});
 
 	// Enough markdown stripping for a 2-line preview: fences keep their code,

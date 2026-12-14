@@ -22,9 +22,9 @@
 	// verifies each tick ("Verify each tick · 3 rounds"). Each chip's button is
 	// [data-chip=<option>], for the host to anchor the form to and focus.
 	import { PlusIcon, RepeatIcon, SealCheckIcon, XIcon } from 'phosphor-svelte';
-	import { serverSettings } from '$lib/serverSettings.svelte';
-	import { loopChip, verifyChip } from '$lib/composerOptions';
-	import type { ComposerState, Option } from '$lib/composer.svelte';
+	import { serverSettings } from '#lib/serverSettings.svelte.ts';
+	import { loopChip, verifyChip } from '#lib/composerOptions.ts';
+	import type { ComposerState, Option } from '#lib/composer.svelte.ts';
 
 	let {
 		composer,

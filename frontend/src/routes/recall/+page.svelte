@@ -18,14 +18,14 @@
 	import { tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { api } from '$lib/api';
-	import { auth } from '$lib/auth.svelte';
-	import PrivateNotice from '$lib/components/PrivateNotice.svelte';
-	import { viewport } from '$lib/viewport.svelte';
-	import { renderMarkdown } from '$lib/markdown';
-	import { pageTitle } from '$lib/title';
+	import { api } from '#lib/api.ts';
+	import { auth } from '#lib/auth.svelte.ts';
+	import PrivateNotice from '#lib/components/PrivateNotice.svelte';
+	import { viewport } from '#lib/viewport.svelte.ts';
+	import { renderMarkdown } from '#lib/markdown.ts';
+	import { pageTitle } from '#lib/title.ts';
 	import { CaretLeftIcon } from 'phosphor-svelte';
-	import type { RecallResults, RecallItem, LessonSummary } from '$lib/types';
+	import type { RecallResults, RecallItem, LessonSummary } from '#lib/types.ts';
 
 	let query = $state('');
 	let results = $state<RecallResults | null>(null);
@@ -111,12 +111,12 @@
 		// Desktop shows list and reader side by side: picking replaces the entry.
 		const push = viewport.isPhone && !selected;
 		if (push) pushed = handle;
-		void goto(entryUrl(handle), { replaceState: !push, noScroll: true, keepFocus: true });
+		void goto(entryUrl(handle), { replace: !push, reset: false });
 	}
 
 	function closeReader() {
 		if (pushed && pushed === selected) history.back();
-		else void goto(entryUrl(''), { replaceState: true, noScroll: true, keepFocus: true });
+		else void goto(entryUrl(''), { replace: true, reset: false });
 	}
 
 	$effect(() => {

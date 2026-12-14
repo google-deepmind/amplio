@@ -15,7 +15,7 @@
 -->
 
 <script module lang="ts">
-	export { newVerifyFields } from '$lib/composerOptions';
+	export { newVerifyFields } from '#lib/composerOptions.ts';
 </script>
 
 <script lang="ts">
@@ -24,8 +24,8 @@
 	// the inspector; the host decides what submitting does. A blank field is the
 	// server's [verify] default, shown as its placeholder.
 	import { onMount } from 'svelte';
-	import { serverSettings } from '$lib/serverSettings.svelte';
-	import { tickCostNote, validateVerify, type VerifyFields } from '$lib/composerOptions';
+	import { serverSettings } from '#lib/serverSettings.svelte.ts';
+	import { tickCostNote, validateVerify, type VerifyFields } from '#lib/composerOptions.ts';
 	import VerifyFieldset, { TICK_CRITERIA } from './VerifyFieldset.svelte';
 
 	let {

@@ -23,8 +23,8 @@
 	import { tick } from 'svelte';
 	import { beforeNavigate } from '$app/navigation';
 	import MenuSheet from './MenuSheet.svelte';
-	import { menuKeys, popover } from '$lib/dismiss';
-	import type { ComposerState, Option } from '$lib/composer.svelte';
+	import { menuKeys, popover } from '#lib/dismiss.ts';
+	import type { ComposerState, Option } from '#lib/composer.svelte.ts';
 
 	let {
 		composer,

@@ -22,7 +22,7 @@
 	// types on, or does what it says.
 	import { untrack } from 'svelte';
 	import { WarningCircleIcon } from 'phosphor-svelte';
-	import { placeAbove } from '$lib/anchoredPlace';
+	import { placeAbove } from '#lib/anchoredPlace.ts';
 
 	let {
 		band,

@@ -22,12 +22,12 @@
 	// call args + result — never re-reads files, so it can't drift from the
 	// captured state. The edit_file diff is parsed from the RESULT (the authoritative
 	// outcome, which resolves anchors and knows the removed text), NOT the args.
-	import { formatToolArgs } from '$lib/toolargs';
-	import { renderMarkdown } from '$lib/markdown';
-	import { blobUrl } from '$lib/api';
-	import { toolIcon } from '$lib/toolIcon';
-	import type { Attachment, VerifyOutcome } from '$lib/types';
-	import { typedVerdict } from '$lib/verifyText';
+	import { formatToolArgs } from '#lib/toolargs.ts';
+	import { renderMarkdown } from '#lib/markdown.ts';
+	import { blobUrl } from '#lib/api.ts';
+	import { toolIcon } from '#lib/toolIcon.ts';
+	import type { Attachment, VerifyOutcome } from '#lib/types.ts';
+	import { typedVerdict } from '#lib/verifyText.ts';
 	import VerdictBadge from './VerdictBadge.svelte';
 
 	let {
@@ -84,7 +84,7 @@
 	// edit_file target path, surfaced from the args as a header.
 	const editPath = $derived(name === 'edit_file' && parsed ? String(parsed.path ?? '') : '');
 
-	// Tool identity icon, shared with the chat pills via $lib/toolIcon.
+	// Tool identity icon, shared with the chat pills via #lib/toolIcon.ts.
 	const Icon = $derived(toolIcon(name));
 
 	// --- bash specialization: command from args, output from result. ---

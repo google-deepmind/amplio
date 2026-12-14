@@ -22,10 +22,10 @@
 	// outside it (on the sheet: its scrim) is ondismiss's to decide, as the form
 	// may hold unapplied edits; a press in the card is the card's own.
 	import { untrack, type Snippet } from 'svelte';
-	import { viewport } from '$lib/viewport.svelte';
-	import { closeOnBack } from '$lib/pickerSheet.svelte';
-	import { isBackdropClick } from '$lib/dialog';
-	import { placeAbove } from '$lib/anchoredPlace';
+	import { viewport } from '#lib/viewport.svelte.ts';
+	import { closeOnBack } from '#lib/pickerSheet.svelte.ts';
+	import { isBackdropClick } from '#lib/dialog.ts';
+	import { placeAbove } from '#lib/anchoredPlace.ts';
 
 	let {
 		anchor,

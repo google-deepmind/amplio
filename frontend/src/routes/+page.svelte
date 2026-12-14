@@ -18,21 +18,21 @@
 	import { onMount, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { api, errorText } from '$lib/api';
-	import { openStream } from '$lib/stream';
-	import { updates } from '$lib/updates.svelte';
-	import type { RunSummary } from '$lib/types';
-	import RunList from '$lib/components/RunList.svelte';
-	import StartRunForm from '$lib/components/StartRunForm.svelte';
-	import { auth } from '$lib/auth.svelte';
-	import PrivateNotice from '$lib/components/PrivateNotice.svelte';
-	import { prefetchWorkspaceInfo } from '$lib/workspaceInfo';
-	import { prefetchModelMenu } from '$lib/modelMenu';
+	import { api, errorText } from '#lib/api.ts';
+	import { openStream } from '#lib/stream.ts';
+	import { updates } from '#lib/updates.svelte.ts';
+	import type { RunSummary } from '#lib/types.ts';
+	import RunList from '#lib/components/RunList.svelte';
+	import StartRunForm from '#lib/components/StartRunForm.svelte';
+	import { auth } from '#lib/auth.svelte.ts';
+	import PrivateNotice from '#lib/components/PrivateNotice.svelte';
+	import { prefetchWorkspaceInfo } from '#lib/workspaceInfo.ts';
+	import { prefetchModelMenu } from '#lib/modelMenu.ts';
 	import { FunnelIcon } from 'phosphor-svelte';
-	import { prefetchBriefings } from '$lib/briefingLibrary';
-	import { clearRunPrefill } from '$lib/runPrefill.svelte';
-	import { pageTitle } from '$lib/title';
-	import { viewport } from '$lib/viewport.svelte';
+	import { prefetchBriefings } from '#lib/briefingLibrary.ts';
+	import { clearRunPrefill } from '#lib/runPrefill.svelte.ts';
+	import { pageTitle } from '#lib/title.ts';
+	import { viewport } from '#lib/viewport.svelte.ts';
 
 	// Page size for the runs list. Modest so the front page stays responsive;
 	// "Load more" pages backwards in time via the server cursor. 25 is the
@@ -112,16 +112,16 @@
 		search.trim() !== '' && !starredOnly && gradeFilter === 'all' && statusFilter === 'all'
 	);
 
-	// updateURL writes a filter param (empty/'all'/false clears it) via replaceState:
+	// updateURL writes a filter param (empty/'all'/false clears it) with goto's replace:
 	// it OVERWRITES the current history entry rather than pushing, so live typing /
 	// toggling never grows history depth and the back button stays anchored to the
 	// page the user arrived from. Changing the URL re-derives the filters above and
 	// triggers the refetch effect below.
 	function updateURL(key: string, val: string | null) {
-		const url = new URL(page.url);
+		const url = new URL(page.url.href);
 		if (val === null || val === '' || val === 'all') url.searchParams.delete(key);
 		else url.searchParams.set(key, val);
-		goto(url.pathname + url.search, { replaceState: true, noScroll: true, keepFocus: true });
+		goto(url.pathname + url.search, { replace: true, reset: false });
 	}
 	function setFilter(val: string) {
 		updateURL('filter', val);
@@ -163,13 +163,13 @@
 	function clearFilters() {
 		clearTimeout(searchTimer);
 		searchInput = '';
-		const url = new URL(page.url);
+		const url = new URL(page.url.href);
 		for (const k of ['q', 'filter', 'grade', 'starred']) url.searchParams.delete(k);
 		showArchived = false;
 		// Archived is not in the URL: when it was the only filter, nothing
 		// navigates, so reload the list here.
 		if (url.search === page.url.search) refresh();
-		else goto(url.pathname + url.search, { replaceState: true, noScroll: true, keepFocus: true });
+		else goto(url.pathname + url.search, { replace: true, reset: false });
 	}
 
 	// refresh reloads from the TOP. A mount/filter refresh loads page 1; a live

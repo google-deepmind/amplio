@@ -15,16 +15,16 @@
 -->
 
 <script lang="ts">
-	import type { AgentEvent, StopNotice } from '$lib/types';
-	import { renderMarkdown } from '$lib/markdown';
-	import { blobUrl } from '$lib/api';
+	import type { AgentEvent, StopNotice } from '#lib/types.ts';
+	import { renderMarkdown } from '#lib/markdown.ts';
+	import { blobUrl } from '#lib/api.ts';
 	import { CaretRightIcon } from 'phosphor-svelte';
 	import ToolCall from './ToolCall.svelte';
 	import RefusalNotice from './Refusal.svelte';
 	import StopNoticeView from './StopNotice.svelte';
 	import VerdictBadge from './VerdictBadge.svelte';
-	import { eachTickText } from '$lib/verifyText';
-	import { tickLabel } from '$lib/loopSchedule';
+	import { eachTickText } from '#lib/verifyText.ts';
+	import { tickLabel } from '#lib/loopSchedule.ts';
 	// results maps a tool_call_id to its ToolResultEvent. When provided (the
 	// trajectory view), this event's tool_calls render as paired call+result
 	// blocks via <ToolCall>; absent, tool_calls render call-only (legacy).
