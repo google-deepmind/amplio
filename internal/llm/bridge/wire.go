@@ -87,6 +87,7 @@ type wireResponse struct {
 	Usage         wireUsage      `json:"usage"`
 	StopReason    string         `json:"stop_reason,omitempty"`
 	StopMessage   string         `json:"stop_message,omitempty"`
+	Notice        string         `json:"notice,omitempty"`
 	Refusal       *wireRefusal   `json:"refusal,omitempty"`
 	ProviderExtra map[string]any `json:"provider_extra,omitempty"`
 }
@@ -172,6 +173,7 @@ func (r *wireResponse) toLLM() *llm.Response {
 		Thoughts:    r.Thoughts,
 		StopReason:  r.StopReason,
 		StopMessage: r.StopMessage,
+		Notice:      r.Notice,
 		Usage: llm.Usage{
 			PromptTokens:     r.Usage.PromptTokens,
 			CompletionTokens: r.Usage.CompletionTokens,
@@ -250,6 +252,7 @@ func responseToWire(r *llm.Response) *wireResponse {
 		Thoughts:    r.Thoughts,
 		StopReason:  r.StopReason,
 		StopMessage: r.StopMessage,
+		Notice:      r.Notice,
 		Usage: wireUsage{
 			PromptTokens:     r.Usage.PromptTokens,
 			CompletionTokens: r.Usage.CompletionTokens,

@@ -468,6 +468,14 @@ func (s *Server) projectChatBubbles(
 					ToolCalls: []chatToolCall{},
 				})
 			}
+		case *event.SystemEvent:
+			if ev.Marker == event.MarkerProviderNotice {
+				msgs = append(msgs, chatBubble{
+					EventID: rec.EventID, Kind: "environment", Content: ev.Content,
+					From: "amplio", Step: rec.Step, CreatedAt: rec.CreatedAt,
+					ToolCalls: []chatToolCall{},
+				})
+			}
 		case *event.CompactionEvent:
 			// Context compaction: the prior turns were rolled into a summary at
 			// this boundary. Surface it as a distinct seam (rendered as a divider

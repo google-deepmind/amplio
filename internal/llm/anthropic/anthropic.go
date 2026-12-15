@@ -22,6 +22,8 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"sync"
+	"sync/atomic"
 
 	"amplio/internal/llm"
 
@@ -62,6 +64,13 @@ type provider struct {
 	// imageLimits are the backend's request limits on images, enforced on every
 	// request (see buildParams).
 	imageLimits llm.ImageLimits
+	// adaptive is set when the spec asks for adaptive thinking, which the
+	// drop_block remedy needs (see stale_thinking.go).
+	adaptive bool
+	// recoveries maps session ID → *recovery, for sessions that needed one.
+	recoveries sync.Map
+	// dropBlockRefused is set once the backend rejects the drop_block beta.
+	dropBlockRefused atomic.Bool
 }
 
 // vertexImageLimits are Vertex AI's limits for Claude as measured (breaking one
@@ -99,7 +108,7 @@ func NewVertex(model string, maxTokens int, clientArgs, args url.Values) (llm.Pr
 		option.WithMaxRetries(maxRetries),
 	)
 	return &provider{client: client, model: model, maxTokens: maxTokens, reqOpts: specReqOpts(args),
-		cacheTTL: parseCacheTTL(clientArgs), imageLimits: vertexImageLimits}, nil
+		cacheTTL: parseCacheTTL(clientArgs), imageLimits: vertexImageLimits, adaptive: isAdaptive(args)}, nil
 }
 
 // NewAPIKey creates a Provider on the direct Anthropic API backend using
@@ -112,8 +121,10 @@ func NewAPIKey(model string, maxTokens int, clientArgs, args url.Values) (llm.Pr
 	}
 	client := anthropic.NewClient(option.WithAPIKey(key), option.WithMaxRetries(maxRetries))
 	return &provider{client: client, model: model, maxTokens: maxTokens, reqOpts: specReqOpts(args),
-		cacheTTL: parseCacheTTL(clientArgs), imageLimits: apiImageLimits}, nil
+		cacheTTL: parseCacheTTL(clientArgs), imageLimits: apiImageLimits, adaptive: isAdaptive(args)}, nil
 }
+
+func isAdaptive(args url.Values) bool { return args.Get("thinking.type") == "adaptive" }
 
 // specReqOpts turns spec args into raw request-body overrides via sjson paths,
 // so dotted keys nest (thinking.budget_tokens → {"thinking":{"budget_tokens":N}}).
@@ -158,12 +169,32 @@ func (p *provider) ModelID() string { return p.model }
 func (p *provider) MaxTokens() int  { return p.maxTokens }
 
 func (p *provider) Call(ctx context.Context, req llm.Request) (*llm.Response, error) {
+	rec := p.recoveryFor(req.SessionID)
+	start := rec.snapshot()
+	r := start
+	for {
+		resp, err := p.call(ctx, req, r)
+		if err != nil {
+			var retry bool
+			if rec, retry = p.escalate(req.SessionID, rec, r, req.Messages, err); retry {
+				r = rec.snapshot()
+				continue
+			}
+			return nil, err
+		}
+		if r.gen != start.gen {
+			resp.Notice = r.notice()
+		}
+		return resp, nil
+	}
+}
+
+func (p *provider) call(ctx context.Context, req llm.Request, r remedy) (*llm.Response, error) {
 	// Always stream + accumulate, even for this blocking path: Anthropic rejects
 	// non-streaming requests whose max_tokens could exceed the 10-minute
 	// non-streaming limit ("streaming is required for operations that may take
 	// longer than 10 minutes"), and our default max_tokens is large (65536).
-	params := p.buildParams(req)
-	stream := p.client.Messages.NewStreaming(ctx, params, p.callOpts(req)...)
+	stream := p.openStream(ctx, req, r)
 	defer stream.Close()
 	var acc anthropic.Message
 	for stream.Next() {
@@ -177,10 +208,14 @@ func (p *provider) Call(ctx context.Context, req llm.Request) (*llm.Response, er
 	return convertResponse(&acc), nil
 }
 
+func (p *provider) openStream(ctx context.Context, req llm.Request, r remedy) *ssestream.Stream[anthropic.MessageStreamEventUnion] {
+	return p.client.Messages.NewStreaming(ctx, p.buildParams(req, r), append(p.callOpts(req), r.callOpts()...)...)
+}
+
 func (p *provider) Stream(ctx context.Context, req llm.Request) (llm.Stream, error) {
-	params := p.buildParams(req)
-	stream := p.client.Messages.NewStreaming(ctx, params, p.callOpts(req)...)
-	return &anthropicStream{stream: stream}, nil
+	rec := p.recoveryFor(req.SessionID)
+	r := rec.snapshot()
+	return &anthropicStream{stream: p.openStream(ctx, req, r), p: p, ctx: ctx, req: req, rec: rec, start: r, r: r}, nil
 }
 
 // convertRefusal maps a stop_reason "refusal" turn onto llm.Refusal, from the
@@ -228,14 +263,14 @@ func (p *provider) cacheBreakpoint() anthropic.CacheControlEphemeralParam {
 	return cc
 }
 
-func (p *provider) buildParams(req llm.Request) anthropic.MessageNewParams {
+func (p *provider) buildParams(req llm.Request, r remedy) anthropic.MessageNewParams {
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = p.maxTokens
 	}
 	// The whole history is resent every turn, so an image over a limit would fail
 	// this request and every one after it: replace such images with a note.
-	msgs, omitted := llm.FitImages(req.Messages, p.imageLimits)
+	msgs, omitted := llm.FitImages(r.strip(req.Messages), p.imageLimits)
 	if omitted > 0 {
 		slog.Info("anthropic: omitted images to fit the request limits",
 			"model", p.model, "session", req.SessionID, "omitted", omitted)
@@ -526,12 +561,32 @@ type anthropicStream struct {
 	stream  *ssestream.Stream[anthropic.MessageStreamEventUnion]
 	current llm.StreamEvent
 	acc     anthropic.Message // accumulates streamed events via acc.Accumulate()
+
+	// Reopening the stream to recover (stale_thinking.go) is only safe before
+	// any event has been surfaced.
+	p       *provider
+	ctx     context.Context
+	req     llm.Request
+	rec     *recovery
+	start   remedy // the remedy the stream was opened with
+	r       remedy
+	started bool
 }
 
 func (s *anthropicStream) Next() bool {
-	if !s.stream.Next() {
-		return false
+	for !s.stream.Next() {
+		if s.started {
+			return false
+		}
+		rec, retry := s.p.escalate(s.req.SessionID, s.rec, s.r, s.req.Messages, s.stream.Err())
+		if !retry {
+			return false
+		}
+		s.stream.Close()
+		s.rec, s.r = rec, rec.snapshot()
+		s.stream = s.p.openStream(s.ctx, s.req, s.r)
 	}
+	s.started = true
 	evt := s.stream.Current()
 	_ = s.acc.Accumulate(evt)
 	s.current = llm.StreamEvent{}
@@ -562,7 +617,11 @@ func (s *anthropicStream) Next() bool {
 func (s *anthropicStream) Event() llm.StreamEvent { return s.current }
 
 func (s *anthropicStream) Response() *llm.Response {
-	return convertResponse(&s.acc)
+	resp := convertResponse(&s.acc)
+	if s.r.gen != s.start.gen {
+		resp.Notice = s.r.notice()
+	}
+	return resp
 }
 
 func (s *anthropicStream) Err() error { return s.stream.Err() }

@@ -1203,6 +1203,48 @@ func TestServer_ChatProjection_ChildResult(t *testing.T) {
 	}
 }
 
+// A provider notice shows as amplio's note; other system events stay hidden.
+func TestServer_ChatProjection_ProviderNotice(t *testing.T) {
+	t.Parallel()
+	srv, _, store := newTestServer(t)
+	ctx := context.Background()
+	if err := store.CreateRun(ctx, db.RunRecord{RunID: testRun}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateSession(ctx, db.SessionRecord{
+		RunID: testRun, SessionID: "chatty-bot", AgentType: "chatbot", Status: db.SessionIdle,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AdvanceStep(ctx, testRun, "chatty-bot"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FinalizeStep(ctx, testRun, "chatty-bot", 1, []event.Event{
+		&event.UserEvent{Content: "hi"},
+		&event.SystemEvent{Content: "thinking left out", Marker: event.MarkerProviderNotice},
+		&event.SystemEvent{Content: "boom", Marker: event.MarkerError},
+		&event.AssistantEvent{Content: "hello"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	_, body := doReq(t, http.MethodGet, ts.URL+"/api/runs/"+testRun+"/sessions/chatty-bot/chat?token=secret", "")
+	var feed chatFeed
+	if err := json.Unmarshal(body, &feed); err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, m := range feed.Messages {
+		kinds = append(kinds, m.Kind)
+	}
+	if len(feed.Messages) != 3 || feed.Messages[1].Kind != "environment" ||
+		feed.Messages[1].From != "amplio" || feed.Messages[1].Content != "thinking left out" {
+		t.Fatalf("feed kinds = %v, want operator, environment (amplio notice), chatbot; got %+v", kinds, feed.Messages)
+	}
+}
+
 func TestServer_ChatProjection_Compaction(t *testing.T) {
 	t.Parallel()
 	srv, _, store := newTestServer(t)

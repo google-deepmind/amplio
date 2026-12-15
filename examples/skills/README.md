@@ -68,3 +68,23 @@ scripts/xms.sh stop
 To use it with amplio, add `examples/skills` to `[skills] dirs`, start a
 coordinator run, and ask it to onboard your other runs into the hub. Setup, the
 daemons, and every setting: [xiaomishu-work/README.md](xiaomishu-work/README.md).
+
+## amplio-restart: an agent restarting the server it runs in
+
+[`amplio-restart/`](amplio-restart/) shows how an agent can do something that ends
+its own tool call: restart the amplio server it is running in, when you ask, onto a
+fresh build or with changed environment variables. The bash call only checks and
+hands off to a detached worker. The worker waits until amplio has saved the call's
+result, stops the server with SIGINT, starts it again exactly as it was started
+(same pane in tmux, or detached), and puts the previous binary back if a new one
+won't start. amplio's boot recovery resumes the agent, and the worker tells it how
+the restart went.
+
+The skill's rules are the interesting part: restart only when the operator asks,
+check what else is running first, and never retry a failed restart on your own.
+
+```bash
+examples/skills/amplio-restart/scripts/amplio-restart --check   # read-only: what a restart would do
+```
+
+Details, the test suite and limits: [amplio-restart/README.md](amplio-restart/README.md).

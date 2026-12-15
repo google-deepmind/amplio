@@ -145,6 +145,10 @@ type Response struct {
 	StopMessage string
 	// Refusal when the provider declined to answer (see Refusal).
 	Refusal *Refusal
+	// Notice is a one-time note on how the provider served this request when
+	// the user and the agent should know (e.g. it left part of the history out
+	// to recover from a rejection). The event loop records it in the session.
+	Notice string
 	// ProviderExtra is opaque, provider-namespaced cargo that doesn't fit the
 	// flat projection above (e.g. Gemini per-tool-call thought signatures). It is
 	// persisted on the AssistantEvent and replayed via Message.ProviderExtra.

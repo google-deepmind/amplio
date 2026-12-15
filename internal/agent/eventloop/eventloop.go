@@ -975,6 +975,9 @@ func (a *EventLoopAgent) loop(ctx context.Context, rp resumePoint) error {
 			if err := a.env.Store.AppendEventAtStep(ctx, a.env.RunID, a.cfg.SessionID, callStep, assistantEvt); err != nil {
 				return a.recordFailure(ctx, fmt.Errorf("record assistant: %w", err))
 			}
+			if err := a.recordNotice(ctx, resp, newStep); err != nil {
+				return a.recordFailure(ctx, err)
+			}
 			if call, ok := a.concludeCallOf(resp.ToolCalls, toolMap); ok {
 				done, err := a.concludeCall(ctx, events, call, callStep)
 				if err != nil {
@@ -996,6 +999,9 @@ func (a *EventLoopAgent) loop(ctx context.Context, rp resumePoint) error {
 		// finalize it atomically.
 		if err := a.env.Store.FinalizeStep(ctx, a.env.RunID, a.cfg.SessionID, callStep, []event.Event{assistantEvt}); err != nil {
 			return a.recordFailure(ctx, fmt.Errorf("finalize turn: %w", err))
+		}
+		if err := a.recordNotice(ctx, resp, newStep); err != nil {
+			return a.recordFailure(ctx, err)
 		}
 
 		// No tool calls — but events may have arrived during generation (they
@@ -1315,6 +1321,22 @@ func orderToolResults(msgs []llm.Message) {
 		}
 		sort.SliceStable(run, func(a, b int) bool { return rank(run[a]) < rank(run[b]) })
 	}
+}
+
+// recordNotice records resp's provider notice at step, the step after the
+// turn's. After the turn, not before it: Anthropic rejects a thinking block
+// when anything ahead of it changed, so a note slipped in before the turn
+// would invalidate the turn's own block. It's record-only, so it doesn't count
+// as an arrival during generation.
+func (a *EventLoopAgent) recordNotice(ctx context.Context, resp *llm.Response, step int) error {
+	if resp.Notice == "" {
+		return nil
+	}
+	notice := &event.SystemEvent{Content: resp.Notice, Marker: event.MarkerProviderNotice}
+	if err := a.env.Store.AppendEventAtStep(ctx, a.env.RunID, a.cfg.SessionID, step, notice); err != nil {
+		return fmt.Errorf("record provider notice: %w", err)
+	}
+	return nil
 }
 
 func (a *EventLoopAgent) eventToMessage(evt event.Event) *llm.Message {

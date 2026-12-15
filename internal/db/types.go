@@ -130,10 +130,14 @@ func IsInput(evt event.Event) bool { return Classify(evt) == ClassInput }
 //   - LoopEvent: a loop set, changed or ended, which the agent isn't shown.
 //     Changing a loop shouldn't cost an agent a turn or end its wait; the
 //     loop's ticks are what wake it.
+//   - A provider notice (SystemEvent, MarkerProviderNotice): written by the
+//     session itself mid-turn, about the request it just made.
 func IsRecordOnly(evt event.Event) bool {
 	switch e := evt.(type) {
 	case *event.VerifyEvent:
 		return !isVerifierOutcome(e) && e.Action != event.VerifyWithdrawn
+	case *event.SystemEvent:
+		return e.Marker == event.MarkerProviderNotice
 	case *event.ToolResultEvent, *event.UnknownEvent, *event.LoopEvent:
 		return true
 	}

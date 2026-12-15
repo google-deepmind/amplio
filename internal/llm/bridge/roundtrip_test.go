@@ -125,6 +125,7 @@ func TestRoundTrip_Lossless(t *testing.T) {
 			Thoughts:    "let me think",
 			StopReason:  "tool_use",
 			StopMessage: "some provider detail",
+			Notice:      "history adjusted",
 			ToolCalls:   []llm.ToolCall{{ID: thoughtSignature, Name: "bash", Arguments: `{"cmd":"ls"}`}},
 			Usage: llm.Usage{
 				PromptTokens: 113_000, CompletionTokens: 42, TotalTokens: 113_042,

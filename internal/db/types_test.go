@@ -132,6 +132,8 @@ func TestIsRecordOnly(t *testing.T) {
 		{&event.ChildResultEvent{Verdict: SessionCancelled}, false},
 		{&event.UserEvent{Content: "x", Check: event.CheckVerify}, false},
 		{&event.MessageEvent{Content: "x"}, false},
+		{&event.SystemEvent{Content: "x", Marker: event.MarkerProviderNotice}, true},
+		{&event.SystemEvent{Content: "x", Marker: event.MarkerError}, false},
 	} {
 		if got := IsRecordOnly(c.evt); got != c.want {
 			t.Errorf("IsRecordOnly(%s) = %v, want %v", c.evt.EventType(), got, c.want)

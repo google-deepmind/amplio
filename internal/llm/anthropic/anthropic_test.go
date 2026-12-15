@@ -167,7 +167,7 @@ func TestBuildParams_VertexImagesFitTheRequestLimit(t *testing.T) {
 	}
 	p := &provider{model: "claude-opus-5-5", maxTokens: 1024, imageLimits: vertexImageLimits}
 
-	params := p.buildParams(llm.Request{Messages: msgs})
+	params := p.buildParams(llm.Request{Messages: msgs}, remedy{})
 	body, err := json.Marshal(params)
 	if err != nil {
 		t.Fatal(err)
@@ -214,7 +214,7 @@ func TestBuildParams_AutomaticCaching(t *testing.T) {
 			{Role: llm.RoleUser, Content: "hello"},
 		},
 	}
-	params := p.buildParams(req)
+	params := p.buildParams(req, remedy{})
 
 	// Automatic caching: a single top-level cache_control breakpoint at the
 	// configured TTL. No per-block breakpoints.
@@ -425,9 +425,9 @@ func TestBuildParams_DisableToolCallsSetsToolChoiceNone(t *testing.T) {
 	tools := []llm.ToolDef{{Name: "a", Description: "tool a", Schema: []byte(`{"properties":{}}`)}}
 	msgs := []llm.Message{{Role: llm.RoleUser, Content: "hello"}}
 
-	disabled := p.buildParams(llm.Request{Tools: tools, Messages: msgs, DisableToolCalls: true})
-	normal := p.buildParams(llm.Request{Tools: tools, Messages: msgs})
-	noTools := p.buildParams(llm.Request{Messages: msgs, DisableToolCalls: true})
+	disabled := p.buildParams(llm.Request{Tools: tools, Messages: msgs, DisableToolCalls: true}, remedy{})
+	normal := p.buildParams(llm.Request{Tools: tools, Messages: msgs}, remedy{})
+	noTools := p.buildParams(llm.Request{Messages: msgs, DisableToolCalls: true}, remedy{})
 
 	if disabled.ToolChoice.OfNone == nil || len(disabled.Tools) != 1 {
 		t.Errorf("disabled: tool_choice none=%v tools=%d, want none with tools still declared",

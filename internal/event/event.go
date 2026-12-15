@@ -109,14 +109,15 @@ func tsAttr(name string, t time.Time) string {
 // JSON, so DO NOT change an existing value (it would orphan stored rows); add a
 // new one instead.
 const (
-	MarkerSystemPrompt  = "system_prompt"  // the agent's system prompt (step-0 bootstrap)
-	MarkerCLITools      = "cli_tools"      // available external CLI tools (step-0 bootstrap)
-	MarkerInitialRecall = "initial_recall" // session-start recall seed: pinned + task-relevant skills/lessons
-	MarkerWorkspace     = "workspace"      // the agent's working-tree description (step-0 bootstrap)
-	MarkerAgentsMD      = "agents_md"      // operator AGENTS.md instructions (step-0 bootstrap)
-	MarkerNewSession    = "new_session"    // the trailing "new session started" bootstrap marker
-	MarkerCancelled     = "cancelled"      // session was cancelled (self-marker on terminate)
-	MarkerError         = "error"          // a crash/error self-marker
+	MarkerSystemPrompt   = "system_prompt"   // the agent's system prompt (step-0 bootstrap)
+	MarkerCLITools       = "cli_tools"       // available external CLI tools (step-0 bootstrap)
+	MarkerInitialRecall  = "initial_recall"  // session-start recall seed: pinned + task-relevant skills/lessons
+	MarkerWorkspace      = "workspace"       // the agent's working-tree description (step-0 bootstrap)
+	MarkerAgentsMD       = "agents_md"       // operator AGENTS.md instructions (step-0 bootstrap)
+	MarkerNewSession     = "new_session"     // the trailing "new session started" bootstrap marker
+	MarkerCancelled      = "cancelled"       // session was cancelled (self-marker on terminate)
+	MarkerError          = "error"           // a crash/error self-marker
+	MarkerProviderNotice = "provider_notice" // llm.Response.Notice: how the provider served a request
 )
 
 type SystemEvent struct {

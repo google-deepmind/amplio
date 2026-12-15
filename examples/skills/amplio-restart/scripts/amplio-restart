@@ -1,0 +1,1159 @@
+#!/usr/bin/env python3
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""amplio-restart: restart the `amplio serve` that owns a data dir, from inside it.
+
+An agent running inside `amplio serve` cannot restart the server itself: stopping
+the server kills the agent's own tool call. So this command only does checks
+(and, with --build, builds and swaps the binary), then starts a detached worker
+and returns. The worker:
+
+  1. waits until the caller's bash tool call has ended and amplio has saved its
+     result (a tool_result containing this restart's log path);
+  2. stops the server with SIGINT (amplio's only clean-shutdown signal), then
+     SIGTERM / SIGKILL if it hangs;
+  3. starts it again with the same argv / env / cwd / umask (read from
+     /proc/<pid>; --unset / --set adjust the env): in the same tmux pane if it
+     was started from that pane's shell, otherwise detached (setsid);
+  4. waits for the new server to answer /api/about; if a NEW binary fails to come
+     up, puts the previous binary back (<bin>.prev) and starts that instead;
+  5. checks the startup for warnings and notifies the calling session
+     (amplio's crash recovery has resumed it by then).
+
+Usage (from an agent's bash tool, as the LAST command, then await_event):
+  amplio-restart [--build] [--set NAME=VALUE] [--unset NAME] [--test-llms] [--reason TEXT]
+Other:
+  amplio-restart --check        # all checks, print the plan, change nothing
+  amplio-restart --status       # print the last restart's result
+Refuses servers it can't restart faithfully: ones managed by systemd (use
+systemctl) and ones started with `go run`. If something else (a shell loop, a
+supervisor) brings the server back first, it reports that instead of fighting it.
+Linux only; stdlib python3; tmux for the pane case.
+"""
+
+import argparse
+import datetime as _dt
+import fcntl
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import ssl
+import subprocess
+import sys
+import time
+import urllib.request
+
+VERSION = "1.1"
+# Env vars never carried into the new server, on top of --unset. Empty by default;
+# set AMPLIO_RESTART_UNSET="A B" in the caller's environment for a site-wide list
+# (e.g. a credential you exported once but don't want the server to keep).
+STRIP_ENV = tuple(os.environ.get("AMPLIO_RESTART_UNSET", "").split())
+SAFE_ENV_VALUES = {                        # env values that may appear in logs
+    "AMPLIO_DATA_DIR", "AMPLIO_LISTEN", "AMPLIO_LOG_LEVEL", "AMPLIO_LOG_FORMAT",
+    "AMPLIO_SKILL_DIRS", "AMPLIO_LESSON_SEARCH", "VERTEXAI_PROJECT",
+    "VERTEXAI_LOCATION", "PWD", "HOME", "USER", "SHELL", "TMUX_PANE",
+}
+SECRETISH = re.compile(r"KEY|TOKEN|SECRET|PASS|AUTH|CRED|COOKIE|DSN|PRIVATE", re.I)
+NOT_SECRET_VALUES = {"true", "false", "yes", "no", "on", "off", "none", "null", ""}
+URL_CREDS = re.compile(r"(\b[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)[^@\s/]+@")
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+STOP_GRACE = int(os.environ.get("AMPLIO_RESTART_STOP_GRACE", 30))   # s per signal step
+START_TIMEOUT = 120      # s for the new server to answer
+RESULT_WAIT = 30         # s to wait for amplio to persist the caller's tool_result
+CALL_END_WAIT = 180      # s to wait for the caller's tool-call processes to exit
+
+
+# ----------------------------------------------------------------- helpers
+
+def now_tag():
+    return _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+
+
+def die(msg, code=1):
+    print(f"amplio-restart: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def read(path, mode="r"):
+    with open(path, mode) as f:
+        return f.read()
+
+
+def proc_stat(pid):
+    """Fields of /proc/<pid>/stat after the comm, keyed by their 1-based index."""
+    s = read(f"/proc/{pid}/stat")
+    rest = s[s.rindex(")") + 2:].split()
+    return {i + 3: v for i, v in enumerate(rest)}
+
+
+def starttime(pid):
+    try:
+        return proc_stat(pid)[22]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def same_process(pid, st):
+    """True iff <pid> is alive, not a zombie, and still the process that had start time <st>."""
+    try:
+        f = proc_stat(pid)
+    except (OSError, ValueError):
+        return False
+    return f[22] == st and f[3] != "Z"
+
+
+def proc_env(pid):
+    raw = read(f"/proc/{pid}/environ", "rb")
+    env = {}
+    for item in raw.split(b"\0"):
+        if b"=" in item:
+            k, v = item.split(b"=", 1)
+            env[k.decode(errors="surrogateescape")] = v.decode(errors="surrogateescape")
+    return env
+
+
+def proc_argv(pid):
+    raw = read(f"/proc/{pid}/cmdline", "rb")
+    return [a.decode(errors="surrogateescape") for a in raw.split(b"\0")[:-1]]
+
+
+def proc_umask(pid):
+    for line in read(f"/proc/{pid}/status").splitlines():
+        if line.startswith("Umask:"):
+            return line.split()[1]
+    return "0022"
+
+
+def pids_in_session(sid, exclude=()):
+    out = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) in exclude:
+            continue
+        try:
+            f = proc_stat(d)
+            if int(f[6]) == sid and f[3] != "Z":
+                out.append(int(d))
+        except (OSError, ValueError, KeyError):
+            pass
+    return out
+
+
+def pids_with_env(key, value):
+    needle = f"{key}={value}".encode()
+    out = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            if needle in read(f"/proc/{d}/environ", "rb").split(b"\0"):
+                if proc_stat(d)[3] != "Z":
+                    out.append(int(d))
+        except (OSError, ValueError, KeyError):
+            pass
+    return out
+
+
+def resolve_binary(argv0, cwd, env):
+    """Find argv[0] the way the original shell would have: relative to the server's
+    cwd if it has a slash, else on the server's own PATH. Symlinks followed."""
+    if "/" in argv0:
+        p = argv0 if os.path.isabs(argv0) else os.path.join(cwd, argv0)
+        return os.path.realpath(p)
+    for d in env.get("PATH", "").split(":"):
+        d = d or "."
+        d = d if os.path.isabs(d) else os.path.join(cwd, d)
+        p = os.path.join(d, argv0)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return os.path.realpath(p)
+    return None
+
+
+def inode(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def atomic_copy(src, dst, mode=None):
+    tmp = f"{dst}.tmp-{os.getpid()}"
+    shutil.copyfile(src, tmp)
+    os.chmod(tmp, mode if mode is not None else (os.stat(src).st_mode & 0o777))
+    os.replace(tmp, dst)
+
+
+def read_server_json(data_dir):
+    try:
+        return json.loads(read(os.path.join(data_dir, "server.json")))
+    except (OSError, ValueError):
+        return None
+
+
+class Redactor:
+    """Replaces known secret values, ?token= values and URL passwords with <redacted>.
+
+    Values of 6+ characters are replaced wherever they occur; shorter ones only as
+    whole words (so a 3-character secret doesn't eat every matching substring).
+    Booleans and plain numbers are not treated as secrets."""
+
+    def __init__(self):
+        self.secrets = set()
+
+    def add(self, s):
+        if not s or s.lower() in NOT_SECRET_VALUES or s.isdigit() or len(s) < 3:
+            return
+        self.secrets.add(s)
+        for m in URL_CREDS.finditer(s):           # postgres://u:pw@h -> also redact pw on its own
+            self.add(s[m.end(1):m.end() - 1])
+
+    def __call__(self, text):
+        text = str(text)
+        for s in sorted(self.secrets, key=len, reverse=True):
+            if len(s) >= 6:
+                text = text.replace(s, "<redacted>")
+            else:
+                text = re.sub(r"(?<![A-Za-z0-9_])" + re.escape(s) + r"(?![A-Za-z0-9_])", "<redacted>", text)
+        text = URL_CREDS.sub(r"\1<redacted>@", text)
+        return re.sub(r"(token=)[^&\s\"']+", r"\1<redacted>", text)
+
+
+def seed_redactor(env, extra=None):
+    """Register the values of secret-looking env vars (and URLs with passwords) for redaction."""
+    for k, v in list(env.items()) + list((extra or {}).items()):
+        if k in SAFE_ENV_VALUES:
+            continue
+        if SECRETISH.search(k):
+            REDACT.add(v)
+        elif URL_CREDS.search(v or ""):
+            for m in URL_CREDS.finditer(v):
+                REDACT.add(v[m.end(1):m.end() - 1])
+
+
+REDACT = Redactor()
+
+
+def api(info, path, method="GET", body=None, timeout=10):
+    """Authenticated call to the server described by a server.json dict."""
+    url = info["addr"].rstrip("/") + path
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("Authorization", "Bearer " + info.get("token", ""))
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    ctx = ssl._create_unverified_context() if url.startswith("https") else None  # loopback, own cert
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+        raw = r.read()
+    return json.loads(raw) if raw.strip() else None
+
+
+def tmux(sock, *args, check=True):
+    r = subprocess.run(["tmux", "-S", sock, *args], capture_output=True, text=True, timeout=10)
+    if check and r.returncode != 0:
+        raise RuntimeError(f"tmux {' '.join(args)}: {r.stderr.strip()}")
+    return r.stdout
+
+
+# ------------------------------------------------------- server description
+
+def describe_server(data_dir):
+    info = read_server_json(data_dir)
+    if not info or "pid" not in info:
+        die(f"no server.json in {data_dir}: is amplio serve running there?")
+    pid = int(info["pid"])
+    st = starttime(pid)
+    if st is None:
+        die(f"server.json names pid {pid}, which is not running (stale server.json?)")
+    argv = proc_argv(pid)
+    if "serve" not in argv[1:]:
+        die(f"pid {pid} is not an `amplio serve` process: {REDACT(' '.join(argv))!r}")
+    REDACT.add(info.get("token"))
+    try:
+        about = api(info, "/api/about")
+    except Exception as e:  # noqa: BLE001
+        die(f"server pid {pid} does not answer {info.get('addr')}/api/about: {e}")
+    if about.get("data_dir") and os.path.realpath(about["data_dir"]) != os.path.realpath(data_dir):
+        die(f"server at {info.get('addr')} reports data_dir {about['data_dir']}, not {data_dir}")
+    env = proc_env(pid)
+    cwd = os.readlink(f"/proc/{pid}/cwd")
+    st_exe = os.stat(f"/proc/{pid}/exe")
+    binary = resolve_binary(argv[0], cwd, env)
+    if not binary or not os.path.exists(binary):
+        die(f"cannot find the server binary {argv[0]!r} (cwd {cwd})")
+    f = proc_stat(pid)
+    ppid, tty_nr = int(f[4]), int(f[7])
+    try:
+        pcomm = read(f"/proc/{ppid}/comm").strip()
+        pexe = os.readlink(f"/proc/{ppid}/exe")
+    except OSError:
+        pcomm, pexe = "?", ""
+    srv = dict(pid=pid, starttime=st, argv=argv, env=env, cwd=cwd, umask=proc_umask(pid),
+               exe_inode=[st_exe.st_dev, st_exe.st_ino], binary=binary, exe_path=os.readlink(f"/proc/{pid}/exe"),
+               ppid=ppid, parent_comm=pcomm, tty_nr=tty_nr, addr=info.get("addr"), about=about)
+    refuse_unsupported(srv, pexe)
+    srv["launch"] = pick_launch(srv)
+    return srv
+
+
+def systemd_unit(pid):
+    """The systemd service unit whose cgroup pid is in, or None.
+
+    Only the cgroup counts: INVOCATION_ID / NOTIFY_SOCKET are inherited by anything
+    started from a terminal that a systemd user service spawned, so they are not
+    evidence that systemd manages *this* process."""
+    try:
+        leaf = read(f"/proc/{pid}/cgroup").strip().splitlines()[-1].rsplit("/", 1)[-1]
+    except (OSError, IndexError):
+        return None
+    if leaf.endswith(".service") and not re.match(r"user@\d+\.service$", leaf):
+        return leaf
+    return None
+
+
+def refuse_unsupported(srv, parent_exe):
+    """Exit 1 for servers a relaunch would not reproduce faithfully."""
+    unit = systemd_unit(srv["pid"])
+    if unit:
+        user = "--user " if "/user@" in read(f"/proc/{srv['pid']}/cgroup") else ""
+        die(f"server pid {srv['pid']} is managed by systemd ({unit}). systemd would see a "
+            f"relaunched copy as an unrelated process and may restart its own on top of it; "
+            f"use `systemctl {user}restart {unit}` instead. Nothing changed.")
+    if srv["parent_comm"] == "go" or "/go-build" in srv["exe_path"] or "/go-build" in parent_exe:
+        die(f"server pid {srv['pid']} was started with `go run` (binary {srv['exe_path']}). "
+            f"Its binary is a temporary build that `go run` deletes, so it can't be relaunched; "
+            f"build it (`make build`) and start that binary instead. Nothing changed.")
+
+
+def tty_of(path):
+    try:
+        return os.stat(path).st_rdev
+    except OSError:
+        return None
+
+
+def pick_launch(srv):
+    """Pane relaunch iff the server's controlling terminal is a tmux pane's tty and
+    its parent is that pane's shell. Otherwise detached."""
+    tm = srv["env"].get("TMUX")
+    if not srv["tty_nr"]:
+        return {"mode": "detached", "why": "no controlling terminal"}
+    if not tm or not shutil.which("tmux"):
+        return {"mode": "detached", "why": "not started inside tmux"}
+    sock = tm.split(",")[0]
+    try:
+        panes = tmux(sock, "list-panes", "-a", "-F", "#{pane_id}\t#{pane_tty}\t#{pane_pid}")
+    except Exception as e:  # noqa: BLE001
+        return {"mode": "detached", "why": f"tmux server {sock} unreachable: {e}"}
+    for line in panes.splitlines():
+        pane, ptty, ppid = (line.split("\t") + ["", "", ""])[:3]
+        if tty_of(ptty) == srv["tty_nr"]:
+            if ppid.isdigit() and int(ppid) == srv["ppid"]:
+                return {"mode": "pane", "sock": sock, "pane": pane, "shell_pid": int(ppid)}
+            return {"mode": "detached", "why": f"runs in tmux pane {pane}, but under pid {srv['ppid']} "
+                    f"({srv['parent_comm']}), not the pane's shell"}
+    return {"mode": "detached", "why": "its terminal is not a pane of the tmux server in $TMUX"}
+
+
+ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def parse_sets(items):
+    """--set NAME=VALUE (repeatable) -> ordered dict; later wins."""
+    out = {}
+    for it in items:
+        name, eq, value = it.partition("=")
+        if not eq or not ENV_NAME.match(name):
+            die(f"--set expects NAME=VALUE with NAME matching [A-Za-z_][A-Za-z0-9_]*; got {name!r}")
+        if name == "AMPLIO_RESTART_LAUNCH":
+            die("--set AMPLIO_RESTART_LAUNCH is reserved")
+        out[name] = value
+    return out
+
+
+def launch_env(srv, extra_unset=(), sets=None):
+    """Old env, minus STRIP_ENV and --unset, then --set applied on top."""
+    for n in extra_unset:
+        if not ENV_NAME.match(n):
+            die(f"--unset: invalid variable name {n!r}")
+    env = {k: v for k, v in srv["env"].items()
+           if k not in STRIP_ENV and k not in extra_unset and k != "AMPLIO_RESTART_LAUNCH"}
+    env.update(sets or {})
+    return env
+
+
+def shown(name, value):
+    """A value as it may appear in output: secret-looking names are never shown."""
+    if SECRETISH.search(name):
+        return "<redacted>"
+    return REDACT(value)
+
+
+def env_diff(old, new):
+    """Human-readable lines describing how the relaunch env differs from the old one."""
+    lines = []
+    for k in sorted(set(old) | set(new)):
+        if k == "AMPLIO_RESTART_LAUNCH":
+            continue
+        if k not in new:
+            lines.append(f"- {k}")
+        elif k not in old:
+            lines.append(f"+ {k}={shown(k, new[k])}")
+        elif old[k] != new[k]:
+            lines.append(f"~ {k}: {shown(k, old[k])} -> {shown(k, new[k])}")
+    return lines
+
+
+def env_summary(env):
+    return [f"{k}={REDACT(env[k])}" for k in sorted(env)
+            if k in SAFE_ENV_VALUES and not SECRETISH.search(k)]
+
+
+# ------------------------------------------------------------- foreground
+
+def caller_session(args, data_dir):
+    """The amplio session whose tool call is running us, if it belongs to this server."""
+    if args.no_session:
+        return None
+    run = args.run or os.environ.get("AMPLIO_RUN_ID")
+    sid = args.session or os.environ.get("AMPLIO_SESSION_ID")
+    if not run or not sid:
+        return None
+    if not (args.run or args.session):
+        mine = os.environ.get("AMPLIO_DATA_DIR") or os.path.expanduser("~/.amplio")
+        if os.path.realpath(mine) != os.path.realpath(data_dir):
+            return None    # our caller lives on a different server
+    return {"run": run, "session": sid}
+
+
+def take_lock(data_dir):
+    path = os.path.join(data_dir, "restart.lock")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        try:
+            owner = read(path).strip()
+        except OSError:
+            owner = "?"
+        die(f"another restart is already in progress ({owner}); refusing a second one", 2)
+    os.ftruncate(fd, 0)
+    os.write(fd, f"pid={os.getpid()} since={_dt.datetime.now().isoformat(timespec='seconds')}\n".encode())
+    return fd
+
+
+def do_build(args, srv, rid, logdir):
+    """Build from the source checkout and swap the server binary. Returns build info."""
+    binary = srv["binary"]
+    bmode = os.stat(binary).st_mode & 0o777
+    src = os.path.realpath(args.src or os.path.dirname(binary))
+    if not (os.path.isfile(os.path.join(src, "Makefile")) and os.path.isdir(os.path.join(src, "cmd/amplio"))):
+        die(f"--build: {src} is not an amplio source checkout (pass --src DIR)")
+    blog = os.path.join(logdir, f"restart-{rid}-build.log")
+    # Running version -> <bin>.prev (rollback target); on-disk version -> restore point if the build fails.
+    atomic_copy(f"/proc/{srv['pid']}/exe", binary + ".prev", bmode)
+    prebuild = binary + ".prebuild"
+    atomic_copy(binary, prebuild, bmode)
+
+    def restore(why):
+        if os.path.exists(prebuild):
+            os.replace(prebuild, binary)
+        die(f"--build failed ({why}); binary left as it was. Build log: {blog}", 3)
+
+    head = subprocess.run(["git", "-C", src, "log", "-1", "--format=%h %s"],
+                          capture_output=True, text=True).stdout.strip()
+    dirty = subprocess.run(["git", "-C", src, "status", "--porcelain", "--untracked-files=no"],
+                           capture_output=True, text=True).stdout.strip()
+    print(f"amplio-restart: building {src} at {head}{' (+uncommitted changes)' if dirty else ''} ... "
+          f"(log: {blog})", flush=True)
+    t0 = time.time()
+    with open(blog, "w") as lf:
+        try:
+            r = subprocess.run(["make", "-C", src, "build"], stdout=lf, stderr=subprocess.STDOUT,
+                               stdin=subprocess.DEVNULL, timeout=args.build_timeout,
+                               preexec_fn=lambda: os.umask(int(srv["umask"], 8)))
+        except subprocess.TimeoutExpired:
+            restore(f"timed out after {args.build_timeout}s")
+    if r.returncode != 0:
+        restore(f"make build exit {r.returncode}; tail:\n" + "".join(open(blog).readlines()[-15:]))
+    built = os.path.join(src, "amplio")
+    if not os.path.isfile(built):
+        restore(f"make build succeeded but did not produce {built}")
+    if os.path.realpath(built) != binary:
+        try:
+            atomic_copy(built, binary, bmode)
+        except OSError as e:
+            restore(f"failed to install {built}: {e}")
+    try:
+        os.chmod(binary, bmode)          # an in-place build gets the build's mode; keep the old one
+    except OSError as e:
+        restore(f"failed to restore mode {oct(bmode)} on {binary}: {e}")
+    try:
+        v = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30)
+        ok = v.returncode == 0 and "amplio" in v.stdout
+        vtxt = (v.stdout + v.stderr).strip()
+    except Exception as e:  # noqa: BLE001
+        ok, vtxt = False, str(e)
+    if not ok:
+        restore(f"new binary fails `--version`: {vtxt}")
+    os.remove(prebuild)
+    return {"src": src, "head": head, "dirty": bool(dirty), "version": vtxt,
+            "seconds": round(time.time() - t0), "log": blog}
+
+
+def foreground(args):
+    data_dir = os.path.realpath(os.path.expanduser(
+        args.data_dir or os.environ.get("AMPLIO_DATA_DIR") or "~/.amplio"))
+    srv = describe_server(data_dir)
+    caller = caller_session(args, data_dir)
+    sets = parse_sets(args.set)
+    seed_redactor(srv["env"], sets)
+    env = launch_env(srv, args.unset, sets)
+    diff = env_diff(srv["env"], env)
+    if args.detached:
+        srv["launch"] = {"mode": "detached", "why": "--detached"}
+
+    plan = [
+        f"server pid {srv['pid']} (start time {srv['starttime']}), {srv['addr']}, "
+        f"version {srv['about'].get('commit', '?')[:7]}",
+        f"binary {srv['binary']}" + ("" if tuple(srv['exe_inode']) == inode(srv['binary'])
+                                     else "  [file on disk differs from the running one: NEW binary]"),
+        f"argv {REDACT(shlex.join(srv['argv']))}  cwd {srv['cwd']}  umask {srv['umask']}",
+        f"parent: pid {srv['ppid']} ({srv['parent_comm']})",
+        f"relaunch: {srv['launch']['mode']}"
+        + (f" in tmux pane {srv['launch']['pane']}" if srv['launch']['mode'] == 'pane'
+           else f" ({srv['launch'].get('why')})"),
+        f"env: {len(env)} vars; changes vs the running server: "
+        + ("none" if not diff else "\n      " + "\n      ".join(diff)),
+        "env (non-secret, after changes): " + " ".join(env_summary(env)),
+        f"notify: {caller['run'] + '/' + caller['session'] if caller else 'nobody (no calling amplio session)'}"
+        + (f" + {args.also}" if args.also else ""),
+    ]
+    if args.check:
+        print("amplio-restart --check (nothing changed):\n  " + "\n  ".join(plan))
+        if args.build:
+            print("  --build: would run `make build` in", args.src or os.path.dirname(srv["binary"]))
+        return
+
+    os.umask(0o077)
+    rdir = os.path.join(data_dir, "restart")
+    logdir = os.path.join(data_dir, "logs")
+    os.makedirs(rdir, mode=0o700, exist_ok=True)
+    os.makedirs(logdir, exist_ok=True)
+    lock_fd = take_lock(data_dir)          # before any build: never swap binaries under another restart
+    for stale in os.listdir(rdir):         # leftovers of a worker that was killed (env specs, old state files)
+        if re.match(r"(launch-.*\.(json|sh)|state-.*\.json)$", stale):
+            os.remove(os.path.join(rdir, stale))
+    rid = now_tag() + f"-{os.getpid()}"
+    log = os.path.join(logdir, f"restart-{rid}.log")
+
+    build = do_build(args, srv, rid, logdir) if args.build else None
+    new_binary = tuple(srv["exe_inode"]) != inode(srv["binary"])
+
+    # The worker gets its instructions through a pipe, never a file: no environment
+    # on disk. It re-reads the server's environment from /proc itself; only the
+    # --unset names and --set values travel here.
+    srv_noenv = {k: v for k, v in srv.items() if k != "env"}
+    state = dict(rid=rid, data_dir=data_dir, log=log, srv=srv_noenv, unset=list(STRIP_ENV) + args.unset,
+                 sets=sets, caller=caller, call_sid=os.getsid(0), build=build, new_binary=new_binary,
+                 reason=args.reason, also=args.also, requested_at=time.time(), test_llms=args.test_llms,
+                 test_pause=os.environ.get("AMPLIO_RESTART_TEST_PAUSE"))
+    with open(log, "w") as f:
+        f.write(f"amplio-restart {VERSION} restart {rid}\n  " + "\n  ".join(plan) + "\n")
+        if build:
+            f.write(f"  build: {build}\n")
+
+    logf = open(log, "a")
+    w = subprocess.Popen([sys.executable, os.path.realpath(__file__), "__worker"],
+                         stdin=subprocess.PIPE, stdout=logf, stderr=subprocess.STDOUT,
+                         start_new_session=True, pass_fds=(lock_fd,), cwd="/")
+    w.stdin.write(json.dumps(state).encode())
+    w.stdin.close()
+    print("\n".join([
+        "amplio-restart: restart scheduled; a detached worker will do it once this tool call ends.",
+        *(["  build: " + build["version"] + f" ({build['seconds']}s)"] if build else []),
+        f"  new binary: {'yes, rollback copy at ' + srv['binary'] + '.prev' if new_binary else 'no (same binary)'}",
+        f"  relaunch: {srv['launch']['mode']}",
+        f"  log: {log}",
+        "End your turn's tool calls now and call await_event: the server will be down for a few"
+        " seconds, then you get one notification (restarted / WITH PROBLEMS / ROLLED BACK / FAILED).",
+    ]))
+
+
+# ------------------------------------------------------------------ worker
+
+class Supervised(Exception):
+    """Something other than this worker brought the server back (a loop, a supervisor)."""
+
+
+class Worker:
+    def __init__(self, state):
+        s = state
+        self.s, self.srv = s, s["srv"]
+        self.env = None
+        self.data_dir, self.caller, self.log = s["data_dir"], s["caller"], s["log"]
+        self.binary = self.srv["binary"]
+        self.rdir = os.path.join(self.data_dir, "restart")
+        self.problems, self.notes = [], []
+        self.launches = []          # dicts: mark, mode, out, launcher, t
+        self.t_stop = None
+        old = read_server_json(self.data_dir) or {}
+        REDACT.add(old.get("token"))
+        seed_redactor({}, s.get("sets"))
+        if same_process(self.srv["pid"], self.srv["starttime"]):
+            try:
+                seed_redactor(proc_env(self.srv["pid"]))
+            except OSError:
+                pass
+        self.old_info = old
+
+    def load_env(self):
+        """The relaunch environment: the server's current env (from /proc, read while it
+        still runs), minus --unset names, plus --set values. Kept in memory only."""
+        cur = proc_env(self.srv["pid"])
+        seed_redactor(cur)
+        env = {k: v for k, v in cur.items() if k not in self.s["unset"] and k != "AMPLIO_RESTART_LAUNCH"}
+        env.update(self.s.get("sets") or {})
+        self.env = env
+
+    def say(self, msg):
+        print(f"{_dt.datetime.now().strftime('%H:%M:%S')} {REDACT(msg)}", flush=True)
+
+    # -- step 1: wait for the caller's tool call to end and be saved
+    def wait_for_call(self):
+        sid = self.s["call_sid"]
+        if self.caller:
+            t0 = time.time()
+            while pids_in_session(sid, exclude=(os.getpid(),)) and time.time() - t0 < CALL_END_WAIT:
+                time.sleep(0.2)
+            left = pids_in_session(sid, exclude=(os.getpid(),))
+            if left:
+                self.notes.append(f"caller's tool call still had processes {left} after {CALL_END_WAIT}s")
+            self.say(f"caller's tool call ended ({time.time() - t0:.1f}s)" if not left
+                     else f"WARNING: tool-call processes {left} still alive; going on")
+            self.wait_for_result()
+        pause = self.s.get("test_pause")
+        if pause:                                     # test hook: hold here while the file exists
+            t0 = time.time()
+            while os.path.exists(pause) and time.time() - t0 < 300:
+                time.sleep(0.2)
+
+    def wait_for_result(self):
+        run, sess = self.caller["run"], self.caller["session"]
+        since = None
+        try:
+            r = api(self.old_info, f"/api/runs/{run}")
+            for se in r.get("sessions", []):
+                if se.get("session_id") == sess:
+                    since = int(se.get("current_step", 0)) - 3
+        except Exception as e:  # noqa: BLE001
+            self.say(f"could not read run {run}: {e}")
+        q = f"?since_step={since}" if since is not None and since >= 0 else ""
+        t0 = time.time()
+        while time.time() - t0 < RESULT_WAIT:
+            try:
+                evs = api(self.old_info, f"/api/runs/{run}/sessions/{sess}/events{q}", timeout=20)
+                for e in evs or []:
+                    ev = e.get("event", {})
+                    if ev.get("type") == "tool_result" and self.log in json.dumps(ev.get("content")):
+                        self.say(f"amplio saved the tool result ({time.time() - t0:.1f}s)")
+                        return
+            except Exception as e:  # noqa: BLE001
+                self.say(f"events poll failed: {e}")
+            time.sleep(0.5)
+        self.notes.append(f"did not see the tool result saved within {RESULT_WAIT}s (restarted anyway)")
+        self.say(self.notes[-1])
+
+    # -- step 2: stop
+    def stop(self, pid, st, label):
+        for sig, grace in ((signal.SIGINT, STOP_GRACE), (signal.SIGTERM, STOP_GRACE), (signal.SIGKILL, 10)):
+            if not same_process(pid, st):
+                return True
+            self.say(f"stopping {label} pid {pid} with {sig.name}")
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                return True
+            t0 = time.time()
+            while time.time() - t0 < grace:
+                if not same_process(pid, st):
+                    self.say(f"{label} pid {pid} exited after {time.time() - t0:.1f}s")
+                    if sig != signal.SIGINT:
+                        self.problems.append(f"{label} needed {sig.name} to stop (no clean shutdown)")
+                    else:
+                        info = read_server_json(self.data_dir)
+                        clean = not info or int(info.get("pid", 0)) != pid
+                        self.say(f"clean shutdown: {'yes (server.json removed)' if clean else 'NO (server.json left behind)'}")
+                        if not clean:
+                            self.problems.append(f"{label} exited on SIGINT without removing server.json")
+                    return True
+                time.sleep(0.1)
+        return not same_process(pid, st)
+
+    # -- step 3: start
+    def write_launcher(self, mark):
+        """A one-shot launch spec (0600, in the 0700 restart dir). `amplio-restart __exec`
+        deletes it on read and execs the server with exactly this env, so values
+        never appear on a command line."""
+        srv = self.srv
+        spec = dict(cwd=srv["cwd"], umask=srv["umask"], argv=srv["argv"],
+                    env=dict(self.env, AMPLIO_RESTART_LAUNCH=mark))
+        path = os.path.join(self.rdir, f"launch-{mark}.json")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(spec, f)
+        return path
+
+    def exec_cmd(self, spec_path):
+        return [sys.executable, os.path.realpath(__file__), "__exec", spec_path]
+
+    def foreign_server(self):
+        """pid of a live `amplio serve` named by server.json that neither the old server
+        nor one of our launches is, i.e. something else restarted it."""
+        info = read_server_json(self.data_dir) or {}
+        try:
+            p = int(info.get("pid", 0))
+        except (TypeError, ValueError):
+            return None
+        if not p or p == self.srv["pid"] or starttime(p) is None:
+            return None
+        try:
+            if "serve" not in proc_argv(p)[1:]:
+                return None
+            if b"AMPLIO_RESTART_LAUNCH=" + self.s["rid"].encode() in read(f"/proc/{p}/environ", "rb"):
+                return None
+        except OSError:
+            return None
+        return p
+
+    def start(self, attempt, mode):
+        """Launch; returns (pid, starttime, server_info) or (None, reason, None)."""
+        mark = f"{self.s['rid']}-{attempt}"
+        launcher = self.write_launcher(mark)
+        out = None
+        if mode == "pane":
+            ln = self.srv["launch"]
+            sock, pane, shell = ln["sock"], ln["pane"], ln["shell_pid"]
+            try:
+                t0 = time.time()
+                while time.time() - t0 < 15:     # the shell must have its terminal back
+                    f = proc_stat(shell)
+                    if f[8] == f[5]:
+                        break
+                    if self.foreign_server():
+                        raise Supervised(self.foreign_server())
+                    time.sleep(0.2)
+                f = proc_stat(shell)
+                if f[8] != f[5]:
+                    raise RuntimeError(f"pane shell {shell} does not have its terminal back")
+                if tmux(sock, "display-message", "-p", "-t", pane, "#{pane_in_mode}").strip() == "1":
+                    tmux(sock, "send-keys", "-t", pane, "-X", "cancel")
+                tmux(sock, "send-keys", "-t", pane, "C-c")
+                time.sleep(0.3)
+                tmux(sock, "send-keys", "-t", pane, "-l", " " + shlex.join(self.exec_cmd(launcher)))
+                tmux(sock, "send-keys", "-t", pane, "Enter")
+                self.say(f"typed the launch command into tmux pane {pane}")
+            except Supervised:
+                os.path.exists(launcher) and os.remove(launcher)
+                raise
+            except Exception as e:  # noqa: BLE001
+                self.say(f"pane relaunch impossible ({e}); starting detached instead")
+                self.problems.append(f"could not relaunch in tmux pane ({e}); started detached")
+                if os.path.exists(launcher):
+                    os.remove(launcher)
+                return self.start(attempt + 100, "detached")
+        else:
+            out = os.path.join(self.data_dir, "logs", f"serve-{mark}.out")
+            fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)  # banner shows the token
+            subprocess.Popen(self.exec_cmd(launcher), stdin=subprocess.DEVNULL, stdout=fd,
+                             stderr=fd, start_new_session=True, close_fds=True)
+            os.close(fd)
+            self.say(f"started detached; output: {out}")
+        self.launches.append({"mark": mark, "mode": mode, "out": out, "launcher": launcher,
+                              "t": time.time()})
+        return self.wait_up(mark, mode, launcher)
+
+    def wait_up(self, mark, mode, launcher):
+        t0 = time.time()
+        seen = None
+        while time.time() - t0 < START_TIMEOUT:
+            pids = self.server_pids(mark)
+            fp = self.foreign_server()
+            if fp:
+                for p in pids:                # ours lost the race for the data dir; don't leave it around
+                    self.stop(p, starttime(p), "duplicate launch")
+                raise Supervised(fp)
+            if pids:
+                if seen not in pids:
+                    seen = pids[0]
+            elif seen:
+                return None, "the new server exited during startup", None
+            elif (not os.path.exists(launcher) and time.time() - t0 > 1.5
+                  and not pids_with_env("AMPLIO_RESTART_LAUNCH", mark)):
+                # __exec deletes the spec first thing, so it ran, and the server is already gone.
+                return None, "the new server exited immediately", None
+            elif time.time() - t0 > 20:
+                if mode == "pane":
+                    if os.path.exists(launcher):
+                        os.remove(launcher)
+                    self.problems.append("the tmux pane did not start the server; started detached")
+                    self.say("pane did not start it within 20s; starting detached instead")
+                    return self.start(len(self.launches) + 100, "detached")
+                return None, "the new server process never appeared", None
+            info = read_server_json(self.data_dir)
+            ipid = int((info or {}).get("pid", 0))
+            if pids and ipid in pids:
+                try:
+                    REDACT.add(info.get("token"))
+                    about = api(info, "/api/about", timeout=5)
+                    self.say(f"new server pid {ipid} answers /api/about ({time.time() - t0:.1f}s)")
+                    return ipid, starttime(ipid), dict(info, about=about)
+                except Exception:  # noqa: BLE001
+                    pass
+            time.sleep(0.3)
+        return None, f"no answer from the new server within {START_TIMEOUT}s", None
+
+    @staticmethod
+    def server_pids(mark):
+        """Marked processes that are `amplio serve` itself, not children it spawned
+        (they inherit the marker): argv has `serve` and the parent is unmarked."""
+        marked = set(pids_with_env("AMPLIO_RESTART_LAUNCH", mark))
+        out = []
+        for p in sorted(marked):
+            try:
+                if "serve" in proc_argv(p)[1:] and int(proc_stat(p)[4]) not in marked:
+                    out.append(p)
+            except (OSError, ValueError, KeyError):
+                pass
+        return out
+
+    def output_tail(self, launch, n=25):
+        try:
+            if launch["mode"] == "pane":
+                ln = self.srv["launch"]
+                txt = tmux(ln["sock"], "capture-pane", "-p", "-J", "-t", ln["pane"], "-S", "-400")
+                i = txt.rfind(os.path.basename(launch["launcher"]))
+                txt = txt[i:].split("\n", 1)[-1] if i >= 0 else txt
+            else:
+                txt = read(launch["out"])
+        except Exception as e:  # noqa: BLE001
+            return f"(no output: {e})"
+        lines = [ANSI.sub("", l).rstrip() for l in txt.splitlines()]
+        return REDACT("\n".join([l for l in lines if l][-n:]))
+
+    # -- step 5: health
+    def health(self, pid, new):
+        launch = self.launches[-1]
+        time.sleep(2)
+        banner = self.output_tail(launch, n=300)
+        warns = [l.strip() for l in banner.splitlines() if re.match(r"\s*(✗|!)\s", l)]
+        resumed, logfile = None, None
+        try:
+            for fd in os.listdir(f"/proc/{pid}/fd"):
+                try:
+                    t = os.readlink(f"/proc/{pid}/fd/{fd}")
+                except OSError:
+                    continue
+                if re.search(r"/amplio-\d{8}-\d{6}\.log$", t):
+                    logfile = t
+        except OSError:
+            pass
+        if logfile:
+            for line in read(logfile).splitlines():
+                m = re.search(r"recovery scheduled.*sessions=(\d+)", line)
+                if m:
+                    resumed = int(m.group(1))
+                if re.search(r"level=(WARN|ERROR)|\"level\":\"(WARN|ERROR)\"", line):
+                    warns.append(REDACT("log: " + re.sub(r'^time=\S+\s*|"time":"[^"]*",?', "", line)[:300]))
+        # Only warnings that were not there at the previous restart count as problems.
+        prev_path = os.path.join(self.rdir, "startup-warnings.json")
+        try:
+            prev = set(json.loads(read(prev_path)))
+        except (OSError, ValueError):
+            prev = None
+        with open(prev_path, "w") as f:
+            json.dump(warns, f)
+        for w in warns:
+            if prev is None or w not in prev:
+                self.problems.append(f"startup: {w}")
+            else:
+                self.notes.append(f"startup (same as last restart): {w}")
+        old_a, new_a = self.srv["about"], new["about"]
+        version_keys = {"channel", "commit", "modified", "build_time", "go_version"}
+        for k in old_a:
+            if k in version_keys:
+                continue
+            if k not in new_a or (old_a[k] and not new_a[k]):
+                self.problems.append(f"/api/about: '{k}' was {str(old_a[k])[:80]!r} before, now missing/empty")
+        if len(old_a.get("models") or []) != len(new_a.get("models") or []):
+            self.problems.append(f"/api/about: {len(old_a.get('models') or [])} models before, "
+                                 f"{len(new_a.get('models') or [])} now")
+        if self.s.get("test_llms"):
+            self.test_llms(new)
+        return resumed, logfile
+
+    def test_llms(self, new):
+        """Probe every configured model through the new server (POST /api/about/test-llm)."""
+        a = new["about"]
+        specs = []
+        for m in (a.get("models") or []) + [a.get("system_llm_hq") or {}, a.get("system_llm_fast") or {}]:
+            sp = m.get("spec") if isinstance(m, dict) else None
+            if sp and sp not in specs:
+                specs.append(sp)
+        ok = 0
+        for sp in specs:
+            label = next((m.get("label") for m in (a.get("models") or []) + [a.get("system_llm_hq") or {},
+                          a.get("system_llm_fast") or {}] if isinstance(m, dict) and m.get("spec") == sp), sp)
+            try:
+                r = api(new, "/api/about/test-llm", "POST", {"spec": sp}, timeout=120)
+            except Exception as e:  # noqa: BLE001
+                r = {"ok": False, "error": f"test-llm call failed: {e}"}
+            if r and r.get("ok"):
+                ok += 1
+                self.say(f"LLM ok: {label} ({r.get('latency_ms')} ms)")
+            else:
+                err = re.sub(r"\s+", " ", str((r or {}).get("error", "?")))[:200]
+                self.problems.append(f"LLM test failed: {label}: {err}")
+                self.say(self.problems[-1])
+        self.notes.append(f"LLM test: {ok}/{len(specs)} models answered")
+
+    # -- step 6: report
+    def notify(self, text):
+        targets = []
+        if self.caller:
+            targets.append((self.caller["run"], self.caller["session"]))
+        for a in self.s.get("also") or []:
+            if "/" in a:
+                targets.append(tuple(a.split("/", 1)))
+        for run, sess in targets:
+            t0 = time.time()
+            while True:
+                info = read_server_json(self.data_dir)
+                try:
+                    api(info, f"/api/runs/{run}/sessions/{sess}/notify", "POST",
+                        {"content": text, "sender": "amplio-restart"})
+                    self.say(f"notified {run}/{sess}")
+                    break
+                except Exception as e:  # noqa: BLE001
+                    if time.time() - t0 > 90 or not info:
+                        self.say(f"could not notify {run}/{sess}: {e}")
+                        break
+                    time.sleep(2)
+
+    def finish(self, status, detail, extra=None):
+        res = dict(status=status, detail=REDACT(detail), rid=self.s["rid"], log=self.log,
+                   finished_at=_dt.datetime.now().isoformat(timespec="seconds"),
+                   problems=[REDACT(p) for p in self.problems], notes=[REDACT(n) for n in self.notes],
+                   **(extra or {}))
+        for name in (f"result-{self.s['rid']}.json", "last-result.json"):
+            with open(os.path.join(self.rdir, name), "w") as f:
+                json.dump(res, f, indent=1)
+        lines = [f"amplio-restart: {status} — {detail}"]
+        lines += [f"  problem: {p}" for p in self.problems[:12]]
+        lines += [f"  note: {n}" for n in self.notes[:6]]
+        lines.append(f"  log: {self.log}")
+        text = REDACT("\n".join(lines))
+        self.say(text)
+        self.notify(text)
+        if status == "FAILED" and self.srv["launch"]["mode"] == "pane":
+            try:
+                ln = self.srv["launch"]
+                tmux(ln["sock"], "display-message", "-t", ln["pane"], f"amplio-restart FAILED: see {self.log}")
+            except Exception:  # noqa: BLE001
+                pass
+        for l in self.launches:
+            if os.path.exists(l["launcher"]):
+                os.remove(l["launcher"])
+
+    def run(self):
+        srv = self.srv
+        self.say(f"worker {os.getpid()} up; reason: {self.s.get('reason') or '-'}")
+        self.wait_for_call()
+        pid, st = srv["pid"], srv["starttime"]
+        if not same_process(pid, st):
+            cur = read_server_json(self.data_dir)
+            return self.finish("FAILED", f"server pid {pid} is no longer the process this restart was "
+                               f"asked for (exited, or pid reused; server.json now says pid "
+                               f"{cur and cur.get('pid')}); did nothing")
+        self.load_env()
+        # Keep a copy of the running binary if the file on disk is not it any more.
+        new_binary = self.s["new_binary"] or tuple(srv["exe_inode"]) != inode(self.binary)
+        prev = self.binary + ".prev"
+        if new_binary and not self.s.get("build"):
+            atomic_copy(f"/proc/{pid}/exe", prev, os.stat(self.binary).st_mode & 0o777)
+            self.say(f"binary on disk is new; saved the running one as {prev}")
+        self.t_stop = time.time()
+        if not self.stop(pid, st, "old server"):
+            return self.finish("FAILED", f"could not stop server pid {pid}")
+        try:
+            if self.foreign_server():
+                raise Supervised(self.foreign_server())
+            return self.relaunch(pid, new_binary, prev)
+        except Supervised as e:
+            return self.supervised(pid, int(str(e)))
+
+    def supervised(self, old_pid, fpid):
+        """Something else restarted the server (a shell loop around `amplio serve`, a
+        supervisor). Don't fight it: check it answers and say what happened."""
+        info = read_server_json(self.data_dir) or {}
+        REDACT.add(info.get("token"))
+        ok = False
+        for _ in range(60):
+            try:
+                api(info, "/api/about", timeout=5)
+                ok = True
+                break
+            except Exception:  # noqa: BLE001
+                time.sleep(0.5)
+                info = read_server_json(self.data_dir) or info
+        self.problems.append(f"the server was brought back as pid {fpid} by something other than "
+                             f"amplio-restart (its parent: {self.parent_desc(fpid)}), probably a loop or "
+                             f"supervisor around `amplio serve`; --build, --set and --unset may not apply")
+        down = time.time() - self.t_stop
+        detail = f"pid {old_pid}→{fpid}, down {down:.1f}s, relaunched by its own supervisor"
+        if ok:
+            return self.finish("restarted WITH PROBLEMS", detail, {"old_pid": old_pid, "new_pid": fpid,
+                               "down_s": round(down, 1), "mode": "supervisor"})
+        return self.finish("FAILED", detail + "; it does not answer /api/about")
+
+    @staticmethod
+    def parent_desc(pid):
+        try:
+            pp = int(proc_stat(pid)[4])
+            return f"pid {pp} {read(f'/proc/{pp}/comm').strip()}"
+        except (OSError, ValueError, KeyError):
+            return "?"
+
+    def relaunch(self, pid, new_binary, prev):
+        srv = self.srv
+        pid2, st2, new = self.start(1, srv["launch"]["mode"])
+        rolled = None
+        if not pid2:
+            why = st2
+            tail = self.output_tail(self.launches[-1])
+            if new_binary and os.path.exists(prev):
+                self.say(f"new binary failed ({why}); rolling back. Its output:\n{tail}")
+                for p in self.server_pids(self.launches[-1]["mark"]):
+                    self.stop(p, starttime(p), "failed server")
+                os.replace(self.binary, self.binary + ".failed")
+                os.replace(prev, self.binary)
+                rolled = {"why": why, "tail": tail}
+                pid2, st2, new = self.start(2, srv["launch"]["mode"])
+                if not pid2:
+                    return self.finish("FAILED", f"new binary failed ({why}) and the previous one "
+                                       f"failed too ({st2}). Server is DOWN. Output:\n"
+                                       f"{self.output_tail(self.launches[-1])}")
+            else:
+                if self.launches[-1]["mode"] == "pane":   # one more try, detached
+                    pid2, st2, new = self.start(3, "detached")
+                    if not pid2:
+                        return self.finish("FAILED", f"server did not come back (pane: {why}; detached: "
+                                           f"{st2}). Server is DOWN. Pane output:\n{tail}\nDetached output:\n"
+                                           f"{self.output_tail(self.launches[-1])}")
+                if not pid2:
+                    return self.finish("FAILED", f"server did not come back ({why}). Server is DOWN. "
+                                       f"Output:\n{tail}")
+        down = time.time() - self.t_stop
+        resumed, logfile = self.health(pid2, new)
+        vs = lambda a: a.get("commit", "?")[:7] + ("-dirty" if a.get("modified") else "")
+        old_v, new_v = vs(srv["about"]), vs(new["about"])
+        ver = (f"version {old_v}→{new_v}" if old_v != new_v else
+               f"version {new_v} ({'new binary, same version string' if new_binary and not rolled else 'unchanged'})")
+        detail = (f"pid {pid}→{pid2}, down {down:.1f}s, {resumed if resumed is not None else '?'} "
+                  f"sessions resumed, {ver}, relaunched {self.launches[-1]['mode']}")
+        extra = {"old_pid": pid, "new_pid": pid2, "down_s": round(down, 1), "resumed": resumed,
+                 "server_log": logfile, "mode": self.launches[-1]["mode"]}
+        if new_binary and not rolled and os.path.exists(prev):
+            self.notes.append(f"previous binary kept at {prev} (for a manual rollback)")
+        if rolled:
+            self.finish("ROLLED BACK", f"the new binary did not start ({rolled['why']}); the previous "
+                        f"binary is back ({detail}). Failed binary kept at {self.binary}.failed. "
+                        f"Its last output:\n{rolled['tail']}", extra)
+        elif self.problems:
+            self.finish("restarted WITH PROBLEMS", detail, extra)
+        else:
+            self.finish("restarted", detail, extra)
+
+
+def status(args):
+    data_dir = os.path.realpath(os.path.expanduser(
+        args.data_dir or os.environ.get("AMPLIO_DATA_DIR") or "~/.amplio"))
+    p = os.path.join(data_dir, "restart", "last-result.json")
+    print(read(p) if os.path.exists(p) else "no restart recorded")
+
+
+def exec_server(spec_path):
+    """`amplio-restart __exec SPEC`: become the server described by a launch spec."""
+    spec = json.loads(read(spec_path))
+    os.remove(spec_path)
+    os.chdir(spec["cwd"])
+    os.umask(int(spec["umask"], 8))
+    try:
+        os.execvpe(spec["argv"][0], spec["argv"], spec["env"])
+    except OSError as e:
+        print(f"amplio-restart: cannot exec {spec['argv'][0]}: {e}", file=sys.stderr)
+        sys.exit(127)
+
+
+def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "__exec":
+        return exec_server(sys.argv[2])
+    if len(sys.argv) == 2 and sys.argv[1] == "__worker":
+        os.umask(0o077)
+        w = Worker(json.load(sys.stdin))
+        try:
+            w.run()
+        except Exception as e:  # noqa: BLE001  - the agent must always hear back
+            import traceback
+            print(REDACT(traceback.format_exc()), flush=True)
+            w.finish("FAILED", f"worker crashed: {REDACT(repr(e))}")
+        return
+    ap = argparse.ArgumentParser(prog="amplio-restart", description=__doc__.split("\n\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 epilog=__doc__.split("\n\n", 1)[1])
+    ap.add_argument("--data-dir", help="data dir of the server to restart (default $AMPLIO_DATA_DIR or ~/.amplio)")
+    ap.add_argument("--build", action="store_true", help="`make build` the source checkout first and swap the binary")
+    ap.add_argument("--src", help="source checkout for --build (default: the binary's directory)")
+    ap.add_argument("--build-timeout", type=int, default=900)
+    ap.add_argument("--detached", action="store_true", help="relaunch detached even if started in a tmux pane")
+    ap.add_argument("--unset", action="append", default=[], metavar="NAME",
+                    help="drop this env var from the relaunched server (repeatable; "
+                         "$AMPLIO_RESTART_UNSET adds a default list)")
+    ap.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
+                    help="set/override an env var in the relaunched server (repeatable; applied after "
+                         "copying the old env and --unset). Values of *KEY*/*TOKEN*/*SECRET*/*PASS* names are never printed")
+    ap.add_argument("--also", action="append", default=[], metavar="RUN/SESSION",
+                    help="also notify this session with the result (repeatable)")
+    ap.add_argument("--test-llms", action="store_true",
+                    help="after the restart, probe every configured model via /api/about/test-llm "
+                         "(failures are reported as problems; use when changing project/models)")
+    ap.add_argument("--reason", help="free text recorded in the log")
+    ap.add_argument("--run", help="calling run id (default $AMPLIO_RUN_ID)")
+    ap.add_argument("--session", help="calling session id (default $AMPLIO_SESSION_ID)")
+    ap.add_argument("--no-session", action="store_true", help="no calling session: don't wait for a tool result, don't notify")
+    ap.add_argument("--check", action="store_true", help="checks + plan only; change nothing")
+    ap.add_argument("--status", action="store_true", help="print the last restart's result")
+    ap.add_argument("--version", action="version", version=VERSION)
+    args = ap.parse_args()
+    if args.status:
+        return status(args)
+    foreground(args)
+
+
+if __name__ == "__main__":
+    main()
