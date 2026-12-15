@@ -166,7 +166,7 @@
 </script>
 
 <div class="wrap" use:clickOutside={() => (open = false)} onkeydown={onWrapKey} role="presentation">
-	<button type="button" bind:this={triggerEl} class="trigger" title={title} onclick={() => (open = !open)}>
+	<button type="button" bind:this={triggerEl} class="trigger" title={title} aria-expanded={open} onclick={() => (open = !open)}>
 		<TriggerIcon size={15} />
 		<span class="label">{summary}</span>
 		<span class="caret"><CaretDownIcon size={12} /></span>

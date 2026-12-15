@@ -18,6 +18,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   collapseCJKSpaces,
+  escapeCancelsRecording,
   insertTranscript,
   sanitizeTranscript,
   transcriptSeparator,
@@ -77,6 +78,23 @@ describe("voiceText", () => {
       text: "请帮我检查一下",
       caret: 7,
     });
+  });
+
+  it("cancels a recording on Escape only when no picker, form or dialog should take it", () => {
+    // A stand-in for a document or form: matches exactly the selectors given.
+    const dom = (...present: string[]) => ({ querySelector: (sel: string) => (present.includes(sel) ? {} : null) });
+    const esc = { key: "Escape", isComposing: false, defaultPrevented: false };
+    const open = '[aria-expanded="true"]';
+
+    assert.equal(escapeCancelsRecording(esc, dom(), dom()), true);
+    assert.equal(escapeCancelsRecording(esc, dom(), null), true);
+    // A composer picker left open without the focus (Safari doesn't focus a
+    // clicked button) never saw the key: keep recording.
+    assert.equal(escapeCancelsRecording(esc, dom(), dom(open)), false);
+    assert.equal(escapeCancelsRecording(esc, dom("dialog[open]"), dom()), false);
+    assert.equal(escapeCancelsRecording({ ...esc, defaultPrevented: true }, dom(), dom()), false);
+    assert.equal(escapeCancelsRecording({ ...esc, isComposing: true }, dom(), dom()), false);
+    assert.equal(escapeCancelsRecording({ ...esc, key: "Enter" }, dom(), dom()), false);
   });
 
   it("normalizes transcript whitespace without dropping words", () => {

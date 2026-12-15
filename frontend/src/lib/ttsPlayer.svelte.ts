@@ -27,16 +27,12 @@ import {
   CURATED_TTS_VOICES,
   TTSReplayCache,
   TTS_RATES,
-  TTS_SAMPLE_RATE,
   decodePCM16LEChunk,
   slicePCMChunks,
   ttsCacheKey,
   type VoiceOption,
 } from "#lib/ttsPcm.ts";
-
-interface WebkitAudioWindow extends Window {
-  webkitAudioContext?: typeof AudioContext;
-}
+import { TTS_SAMPLE_RATE, newTTSAudioContext } from "#lib/webAudio.ts";
 
 export type TTSMode = "direct" | "brief";
 export type TTSStatus = "idle" | "loading" | "playing" | "paused" | "error";
@@ -391,14 +387,7 @@ export class TTSPlayer {
   #ensureAudioContext(): AudioContext | null {
     if (!browser) return null;
     if (!this.#ctx || this.#ctx.state === "closed") {
-      const AC =
-        window.AudioContext ?? (window as WebkitAudioWindow).webkitAudioContext;
-      if (!AC) return null;
-      try {
-        this.#ctx = new AC({ sampleRate: TTS_SAMPLE_RATE });
-      } catch {
-        this.#ctx = new AC();
-      }
+      this.#ctx = newTTSAudioContext();
     }
     return this.#ctx;
   }

@@ -423,18 +423,22 @@ func shortenLongPaths(s string) string {
 				noLine = p[:slash+1+rel]
 			}
 		}
-		base := path.Base(noLine)
+		dir, base := path.Split(noLine)
 		b.WriteString(prefix)
-		if base == "." || base == "/" || base == "" {
-			b.WriteString(p)
-		} else {
+		// Only a named file under named directories is a path; number runs such
+		// as dates or ratios (2026/12/15/notes, 1/2/3/4) are read as written.
+		if hasLetter(dir) && hasLetter(base) {
 			b.WriteString(base)
+		} else {
+			b.WriteString(p)
 		}
 		last = m[1]
 	}
 	b.WriteString(s[last:])
 	return b.String()
 }
+
+func hasLetter(s string) bool { return strings.ContainsFunc(s, unicode.IsLetter) }
 
 func normalizeTechTokens(s string) string {
 	return reTechToken.ReplaceAllStringFunc(s, func(tok string) string {

@@ -45,6 +45,12 @@ const (
 	paragraphPauseBytes = 8640
 
 	ttsMaxAttempts = 3
+
+	// briefMaxOutputTokens caps the spoken-brief rewrite. Vertex AI counts
+	// thinking tokens toward it and a MAX_TOKENS finish aborts playback, so it
+	// leaves wide headroom over a typical brief (~600 tokens); unused headroom
+	// isn't billed.
+	briefMaxOutputTokens = 8192
 )
 
 var (
@@ -379,7 +385,7 @@ func (c *Client) speakBriefPipelined(ctx context.Context, rawMarkdown string, sp
 		}},
 		GenerationConfig: briefGenConfig{
 			Temperature:     0.4,
-			MaxOutputTokens: 2048,
+			MaxOutputTokens: briefMaxOutputTokens,
 			ThinkingConfig:  &briefThinkingConfig{ThinkingLevel: "LOW"},
 		},
 	})

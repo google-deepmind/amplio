@@ -244,6 +244,18 @@ test('coding-agent anti-false-positives: currency, env vars, artifact paths, she
 		'r"\\[(\\d+)\\]"',
 		'\\[see docs\\] and \\[optional\\]',
 		'costs $5 for the\nbasic plan, or 10$',
+		'Makefile: echo $$HOME:$$PATH\nIn bash $$ is the PID',
+		'echo $$HOME:$$PATH and kill $$',
+		'$$ is pid 0\n$$ is pid 1',
+		'PIDs: $$\nand again $$ here',
+		'rm -f /tmp/lock.$$; echo done.$$',
+		'mkdir /tmp/run_$$ && cd /tmp/run_$$',
+		'mv log.$$ log_old.$$',
+		'In bash $$ is the PID; kill $$',
+		'echo $$; kill $$',
+		'echo $$ > /tmp/pid_file\nkill $$',
+		"re.compile(r'\\(\\d+\\)')",
+		"Regex '\\[a-z\\]+' matches",
 		'Inline code: `$x + y$` and `$$a + b$$` and `\\(z\\)` and `\\[w\\]`.',
 		'```latex\n$$\n\\min_x f(x)\n$$\n```',
 	];
@@ -295,6 +307,8 @@ test('currency or env vars followed by real inline math on the SAME line still r
 		['Escaped grave accent inside mid-line display math: $$\\`{a}$$', ['\\`{a}']],
 		['Single-letter bracket display math: \\[x\\]', ['x']],
 		['Multi-line inline paren math: \\(a +\nb\\)', ['a +\nb']],
+		['Opening delimiter ending a prose line: $$\n\\min_x f(x)\n$$', ['\\min_x f(x)']],
+		['Spaced mid-line display math: $$ E = mc^2 $$ and $$x$$', ['E = mc^2', 'x']],
 	];
 
 	for (const [input, want] of cases) {
@@ -435,6 +449,33 @@ test('additional KaTeX 0.19.1 MATH_ENVS render cleanly standalone', () => {
 	}
 });
 
+test('closer searches stop at the paragraph end and reuse answers only where they hold', () => {
+	const cases: [string, string[]][] = [
+		['see \\( x\nsee \\( y\n\n\\(z\\) and \\(w\\)', ['z', 'w']],
+		['a \\[b\\](x) and \\[c^2\\] and \\[d^2\\]', ['c^2', 'd^2']],
+		['intro\n\\[ x\n\nintro\n\\[ y\n\nlast\n\\[z^2\\]', ['z^2']],
+	];
+	for (const [input, want] of cases) {
+		assert.deepEqual(annotations(parseMd(input)), want, `markdown failed for: ${input}`);
+		assert.deepEqual(annotations(renderPlainWithMath(input)), want, `plain failed for: ${input}`);
+	}
+});
+
+// Each input took seconds when every unclosed opener rescanned to the end of its
+// paragraph (or past it to a distant closer), and every rejected `$` on a long
+// line re-read the whole text run before it; one pass takes tens of
+// milliseconds, so the budget catches a regression with room to spare.
+test('unclosed openers and rejected dollars cost one pass, not one each', () => {
+	const n = 20000;
+	const start = performance.now();
+	renderPlainWithMath('see \\( x\n'.repeat(n) + '\n\\(a\\)');
+	renderPlainWithMath('intro\n\\[ x\n\n'.repeat(4 * n) + '\\]');
+	parseMd('see \\begin{align} x\n'.repeat(2 * n) + '\n\\begin{align}a\\end{align}');
+	parseMd('$5 or $6, '.repeat(2 * n));
+	const ms = performance.now() - start;
+	assert.ok(ms < 3000, `took ${Math.round(ms)} ms`);
+});
+
 test('createMathSlots replaces only same-nonce placeholders and leaves forged slots inert', () => {
 	const session = createMathSlots('test-nonce');
 	const inlineSlot = session.emit('x^2', false, false);
@@ -531,6 +572,7 @@ test('start helpers skip non-math quickly, stop block scans at blank lines, and 
 	assert.equal(findBlockMathStart('intro\n$$\na+b\n$$'), 6);
 	assert.equal(findBlockMathStart('\n$$\na+b\n$$'), 1);
 	assert.equal(findBlockMathStart('para1\n\n$$\na+b\n$$'), undefined);
+	assert.equal(findBlockMathStart('para1\nline2\n\n$$\na+b\n$$'), undefined);
 	assert.equal(findInlineMathStart('US$5 and \\$10 and \\\\(x\\\\)'), undefined);
 	assert.equal(findInlineMathStart("sed 's/\\(foo\\)bar/\\1/'"), undefined);
 	assert.equal(matchInlineMath('$a+b$', 'x'), null);

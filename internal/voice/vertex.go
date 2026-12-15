@@ -29,6 +29,8 @@ import (
 	"sync"
 	"time"
 
+	"amplio/internal/voice/voicedefaults"
+
 	"cloud.google.com/go/auth"
 	"cloud.google.com/go/auth/credentials"
 	"github.com/gorilla/websocket"
@@ -38,19 +40,6 @@ const (
 	// MaxAudioBytes bounds a single unary transcription upload (15 MiB raw,
 	// ~20 MiB once base64-encoded inline for Vertex AI).
 	MaxAudioBytes = 15 << 20
-
-	// Defaults for Vertex AI STT and TTS (single source of truth shared by
-	// internal/config and voice.NewClient).
-	DefaultLocation      = "us"
-	DefaultModel         = "gemini-transcribe-1"
-	DefaultLiveModel     = "gemini-transcribe-live-1"
-	DefaultMode          = "smart"
-	MaxVocabulary        = 1000
-	DefaultTTSModel      = "gemini-3.8-flash-tts"
-	DefaultTTSVoice      = "Sulafat"
-	DefaultTTSStyle      = "warm, natural colleague explaining clearly"
-	DefaultTTSBriefModel = "gemini-3.8-flash"
-	DefaultTTSBriefLoc   = "global"
 
 	cloudPlatformScope = "https://www.googleapis.com/auth/cloud-platform"
 
@@ -66,10 +55,10 @@ var retryDelays = []time.Duration{300 * time.Millisecond, 900 * time.Millisecond
 // Config configures a Vertex AI Gemini Transcribe client.
 type Config struct {
 	Project    string
-	Location   string // "global", "us", "eu", or a region like "us-central1" (default: DefaultLocation)
-	Model      string // unary model (default: DefaultModel)
-	LiveModel  string // live bidi model, e.g. DefaultLiveModel ("" = disabled)
-	Mode       string // "smart" or "verbatim" (default: DefaultMode)
+	Location   string // "global", "us", "eu", or a region like "us-central1" (default: voicedefaults.Location)
+	Model      string // unary model (default: voicedefaults.Model)
+	LiveModel  string // live bidi model, e.g. voicedefaults.LiveModel ("" = disabled)
+	Mode       string // "smart" or "verbatim" (default: voicedefaults.Mode)
 	Languages  []string
 	Vocabulary []string
 	TTS        TTSConfig
@@ -101,16 +90,16 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 	cfg.Location = strings.TrimSpace(cfg.Location)
 	if cfg.Location == "" {
-		cfg.Location = DefaultLocation
+		cfg.Location = voicedefaults.Location
 	}
 	cfg.Model = strings.TrimSpace(cfg.Model)
 	if cfg.Model == "" {
-		cfg.Model = DefaultModel
+		cfg.Model = voicedefaults.Model
 	}
 	cfg.LiveModel = strings.TrimSpace(cfg.LiveModel)
 	cfg.Mode = normalizeMode(cfg.Mode)
 	if cfg.Mode == "" {
-		cfg.Mode = DefaultMode
+		cfg.Mode = voicedefaults.Mode
 	}
 	if cfg.TTS.Enabled {
 		cfg.TTS.Location = strings.TrimSpace(cfg.TTS.Location)
@@ -119,17 +108,17 @@ func NewClient(cfg Config) (*Client, error) {
 		}
 		cfg.TTS.Model = strings.TrimSpace(cfg.TTS.Model)
 		if cfg.TTS.Model == "" {
-			cfg.TTS.Model = DefaultTTSModel
+			cfg.TTS.Model = voicedefaults.TTSModel
 		}
 		cfg.TTS.Voice = strings.TrimSpace(cfg.TTS.Voice)
 		if cfg.TTS.Voice == "" {
-			cfg.TTS.Voice = DefaultTTSVoice
+			cfg.TTS.Voice = voicedefaults.TTSVoice
 		}
 		cfg.TTS.Style = strings.TrimSpace(cfg.TTS.Style)
 		cfg.TTS.BriefModel = strings.TrimSpace(cfg.TTS.BriefModel)
 		cfg.TTS.BriefLocation = strings.TrimSpace(cfg.TTS.BriefLocation)
 		if cfg.TTS.BriefLocation == "" {
-			cfg.TTS.BriefLocation = DefaultTTSBriefLoc
+			cfg.TTS.BriefLocation = voicedefaults.TTSBriefLocation
 		}
 	}
 	tokens := cfg.TokenSource

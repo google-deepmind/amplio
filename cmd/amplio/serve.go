@@ -309,26 +309,7 @@ func executeServe(cfg config.Config, listenOverride, lendOverride string) error 
 	if vc, err := cfg.VoiceResolved(); err != nil {
 		return err
 	} else if vc.Enabled {
-		voiceCfg := voice.Config{
-			Project:    vc.Project,
-			Location:   vc.Location,
-			Model:      vc.Model,
-			LiveModel:  vc.LiveModel,
-			Mode:       vc.Mode,
-			Languages:  vc.Languages,
-			Vocabulary: vc.Vocabulary,
-			TTS: voice.TTSConfig{
-				Enabled:       vc.TTS.Enabled,
-				Location:      vc.TTS.Location,
-				Model:         vc.TTS.Model,
-				Voice:         vc.TTS.Voice,
-				Style:         vc.TTS.Style,
-				BriefModel:    vc.TTS.BriefModel,
-				BriefLocation: vc.TTS.BriefLocation,
-			},
-		}
-		applyVoiceExtras(&voiceCfg, vc)
-		voiceClient, err := voice.NewClient(voiceCfg)
+		voiceClient, err := voice.NewClient(voiceClientConfig(vc))
 		if err != nil {
 			slog.Warn("voice dictation disabled: failed to initialize Vertex client", "error", err)
 		} else {
@@ -397,6 +378,31 @@ func executeServe(cfg config.Config, listenOverride, lendOverride string) error 
 		return fmt.Errorf("http server: %w", serveErr)
 	}
 	return nil
+}
+
+// voiceClientConfig maps the resolved [voice] settings onto the Vertex AI
+// client's config, including the build's extras (see applyVoiceExtras).
+func voiceClientConfig(vc config.VoiceDefaults) voice.Config {
+	cfg := voice.Config{
+		Project:    vc.Project,
+		Location:   vc.Location,
+		Model:      vc.Model,
+		LiveModel:  vc.LiveModel,
+		Mode:       vc.Mode,
+		Languages:  vc.Languages,
+		Vocabulary: vc.Vocabulary,
+		TTS: voice.TTSConfig{
+			Enabled:       vc.TTS.Enabled,
+			Location:      vc.TTS.Location,
+			Model:         vc.TTS.Model,
+			Voice:         vc.TTS.Voice,
+			Style:         vc.TTS.Style,
+			BriefModel:    vc.TTS.BriefModel,
+			BriefLocation: vc.TTS.BriefLocation,
+		},
+	}
+	applyVoiceExtras(&cfg, vc)
+	return cfg
 }
 
 // bannerHosts returns the host:port strings to print on the startup banner.

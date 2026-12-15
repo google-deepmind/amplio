@@ -126,6 +126,21 @@ func TestCleanMarkdownForSpeech_Paths(t *testing.T) {
 			want: "diff first.go second.go",
 		},
 		{
+			name: "number-only slash run read as written",
+			in:   "ratio 1/2/3/4 done",
+			want: "ratio 1/2/3/4 done",
+		},
+		{
+			name: "named leaf under number-only directories read as written",
+			in:   "notes in 2026/12/15/notes",
+			want: "notes in 2026/12/15/notes",
+		},
+		{
+			name: "number-only leaf under named directories read as written",
+			in:   "see build/out/logs/123 for it",
+			want: "see build/out/logs/123 for it",
+		},
+		{
 			name: "short slash tokens preserved",
 			in:   "read/write on 2026/12/15 in foo/bar/baz.go",
 			want: "read/write on 2026/12/15 in foo/bar/baz.go",

@@ -26,7 +26,7 @@ import (
 	"time"
 
 	"amplio/internal/util"
-	"amplio/internal/voice"
+	"amplio/internal/voice/voicedefaults"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -266,19 +266,19 @@ func (t VoiceTTSConfig) WantsEnabled() bool {
 	return strings.TrimSpace(t.Model) != "" || strings.TrimSpace(t.Voice) != ""
 }
 
-// Defaults for [voice] and [voice.tts] (single source of truth in internal/voice).
+// Defaults for [voice] and [voice.tts] (single source of truth in voicedefaults).
 const (
-	DefaultVoiceLocation      = voice.DefaultLocation
-	DefaultVoiceModel         = voice.DefaultModel
-	DefaultVoiceLiveModel     = voice.DefaultLiveModel
-	DefaultVoiceMode          = voice.DefaultMode
+	DefaultVoiceLocation      = voicedefaults.Location
+	DefaultVoiceModel         = voicedefaults.Model
+	DefaultVoiceLiveModel     = voicedefaults.LiveModel
+	DefaultVoiceMode          = voicedefaults.Mode
 	VoiceOptionNone           = "none"
-	MaxVoiceVocabulary        = voice.MaxVocabulary
-	DefaultVoiceTTSModel      = voice.DefaultTTSModel
-	DefaultVoiceTTSVoice      = voice.DefaultTTSVoice
-	DefaultVoiceTTSStyle      = voice.DefaultTTSStyle
-	DefaultVoiceTTSBriefModel = voice.DefaultTTSBriefModel
-	DefaultVoiceTTSBriefLoc   = voice.DefaultTTSBriefLoc
+	MaxVoiceVocabulary        = 1000
+	DefaultVoiceTTSModel      = voicedefaults.TTSModel
+	DefaultVoiceTTSVoice      = voicedefaults.TTSVoice
+	DefaultVoiceTTSStyle      = voicedefaults.TTSStyle
+	DefaultVoiceTTSBriefModel = voicedefaults.TTSBriefModel
+	DefaultVoiceTTSBriefLoc   = voicedefaults.TTSBriefLocation
 )
 
 // VoiceTTSDefaults are the resolved [voice.tts] settings.

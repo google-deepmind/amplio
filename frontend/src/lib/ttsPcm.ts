@@ -17,7 +17,8 @@
 // Pure PCM decoding, chunk slicing, and cache-key utilities for streaming TTS
 // playback (Node-testable without Web Audio globals).
 
-export const TTS_SAMPLE_RATE = 24000;
+import { TTS_SAMPLE_RATE } from "#lib/webAudio.ts";
+
 export const TTS_RATES = [1, 1.25, 1.5, 1.75] as const;
 export const MAX_TTS_CACHE_ENTRIES = 5;
 // Cap total cached replay audio at 5 minutes of 24 kHz mono Int16 (~14.4 MB).

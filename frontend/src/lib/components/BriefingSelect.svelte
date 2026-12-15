@@ -116,6 +116,7 @@
 			bind:this={triggerEl}
 			class="trigger"
 			title="Briefings — extra context added to this run's prompt"
+			aria-expanded={open}
 			onclick={() => (open = !open)}
 		>
 			<NotebookIcon size={16} />

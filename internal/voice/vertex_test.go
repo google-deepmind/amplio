@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"amplio/internal/voice/voicedefaults"
+
 	"cloud.google.com/go/auth"
 	"github.com/gorilla/websocket"
 )
@@ -116,7 +118,7 @@ func TestClient_Transcribe_HappyPathAndHeaders(t *testing.T) {
 	c, err := NewClient(Config{
 		Project:     "demo-proj",
 		Location:    "global",
-		Model:       DefaultModel,
+		Model:       voicedefaults.Model,
 		Mode:        "smart",
 		Languages:   []string{"cmn-Hans-CN", "en-US"},
 		Vocabulary:  []string{"git diff"},
@@ -136,7 +138,7 @@ func TestClient_Transcribe_HappyPathAndHeaders(t *testing.T) {
 	if got != "请帮我看一下 git diff。" {
 		t.Errorf("text = %q", got)
 	}
-	if gotPath != "/v1beta1/projects/demo-proj/locations/global/publishers/google/models/"+DefaultModel+":generateContent" {
+	if gotPath != "/v1beta1/projects/demo-proj/locations/global/publishers/google/models/"+voicedefaults.Model+":generateContent" {
 		t.Errorf("path = %q", gotPath)
 	}
 	if gotAuth != "Bearer tok-123" {
@@ -315,7 +317,7 @@ func TestClient_StartLive_StreamingLifecycle(t *testing.T) {
 	c, err := NewClient(Config{
 		Project:     "demo-proj",
 		Location:    "global",
-		LiveModel:   DefaultLiveModel,
+		LiveModel:   voicedefaults.LiveModel,
 		Mode:        "smart",
 		Languages:   []string{"cmn-Hans-CN", "en-US"},
 		WSBaseURL:   wsURL,
@@ -429,7 +431,7 @@ func TestClient_StartLive_VocabSetupRetry(t *testing.T) {
 
 		c, err := NewClient(Config{
 			Project:     "demo-proj",
-			LiveModel:   DefaultLiveModel,
+			LiveModel:   voicedefaults.LiveModel,
 			Vocabulary:  []string{"bad-term"},
 			WSBaseURL:   "ws" + strings.TrimPrefix(srv.URL, "http"),
 			TokenSource: staticTokenProvider("tok"),
@@ -469,7 +471,7 @@ func TestClient_StartLive_VocabSetupRetry(t *testing.T) {
 
 		c, err := NewClient(Config{
 			Project:     "demo-proj",
-			LiveModel:   DefaultLiveModel,
+			LiveModel:   voicedefaults.LiveModel,
 			Vocabulary:  []string{"Amplio"},
 			WSBaseURL:   "ws" + strings.TrimPrefix(srv.URL, "http"),
 			TokenSource: staticTokenProvider("tok"),

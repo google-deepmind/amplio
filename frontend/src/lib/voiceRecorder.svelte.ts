@@ -26,10 +26,7 @@ import {
   pcmRms,
 } from "#lib/voiceAudio.ts";
 import { sanitizeTranscript, transcriptSeparator } from "#lib/voiceText.ts";
-
-interface WebkitAudioWindow extends Window {
-  webkitAudioContext?: typeof AudioContext;
-}
+import { audioContextClass } from "#lib/webAudio.ts";
 
 export type VoiceState = "idle" | "connecting" | "recording" | "finalizing";
 
@@ -396,8 +393,7 @@ export class VoiceRecorder {
   }
 
   async #startAudioGraph(stream: MediaStream, gen: number): Promise<void> {
-    const AudioCtx =
-      window.AudioContext ?? (window as WebkitAudioWindow).webkitAudioContext;
+    const AudioCtx = audioContextClass();
     if (!AudioCtx) {
       throw new Error("Web Audio API is unavailable in this browser.");
     }

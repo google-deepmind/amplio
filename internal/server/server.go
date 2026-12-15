@@ -127,6 +127,7 @@ func (s *Server) SetVoice(v VoiceTranscriber) {
 	if v != nil {
 		s.voiceSem = make(chan struct{}, maxConcurrentVoice)
 		s.ttsSem = make(chan struct{}, maxConcurrentTTS)
+		s.voiceLimit = defaultVoiceLiveLimits
 	}
 }
 

@@ -20,6 +20,7 @@
 	import { auth } from '#lib/auth.svelte.ts';
 	import { serverSettings } from '#lib/serverSettings.svelte.ts';
 	import type { VoiceRecorder } from '#lib/voiceRecorder.svelte.ts';
+	import { escapeCancelsRecording } from '#lib/voiceText.ts';
 	import Spinner from './Spinner.svelte';
 
 	let {
@@ -43,6 +44,7 @@
 	let loading = $state(false);
 	let loadError = $state('');
 	let recorderPromise: Promise<VoiceRecorder> | null = null;
+	let pill = $state<HTMLElement>();
 	let loadGen = 0;
 	let destroyed = false;
 
@@ -73,13 +75,9 @@
 	$effect(() => {
 		if ((recState !== 'connecting' && recState !== 'recording') || typeof window === 'undefined') return;
 		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.key === 'Escape' && !e.isComposing && !e.defaultPrevented) {
-				// Let open native modal <dialog> elements handle Escape via their
-				// default cancel action before cancelling dictation.
-				if (document.querySelector('dialog[open]')) return;
-				e.preventDefault();
-				cancel();
-			}
+			if (!escapeCancelsRecording(e, document, pill?.closest('form'))) return;
+			e.preventDefault();
+			cancel();
 		};
 		window.addEventListener('keydown', onKeyDown);
 		return () => window.removeEventListener('keydown', onKeyDown);
@@ -182,7 +180,7 @@
 			<span>Transcribing…</span>
 		</span>
 	{:else}
-		<div class="pill recording" role="group" aria-label="Recording voice input">
+		<div class="pill recording" role="group" aria-label="Recording voice input" bind:this={pill}>
 			<span class="dot" style:transform={`scale(${dotScale.toFixed(2)})`} aria-hidden="true"></span>
 			<span class="clock mono">{recState === 'connecting' ? '…' : clock}</span>
 			<button

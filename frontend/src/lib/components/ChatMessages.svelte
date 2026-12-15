@@ -343,6 +343,11 @@
 						{#if content && !streaming && speaking && tts.SpeakBar}
 							{@const Bar = tts.SpeakBar}
 							<Bar key={speakKey} />
+						{:else if content && !streaming && tts.errorFor(speakKey)}
+							<p class="tts-load-err small" role="alert">
+								<span>{tts.errorFor(speakKey)}</span>
+								<button type="button" class="dismiss-err" aria-label="Dismiss audio error" onclick={() => tts.clearError()}>×</button>
+							</p>
 						{/if}
 						{#if thoughts}<Thoughts {thoughts} {streaming} />{/if}
 						{#if content}<div class="md">{@html renderMarkdown(shown, { linkifyArtifacts: true })}</div>{/if}
@@ -728,6 +733,24 @@
 	.asst-inline:hover .asst-copy,
 	.asst-copy.speaking {
 		opacity: 1;
+	}
+	/* Where the SpeakBar would be, when its chunk couldn't load (ttsState). */
+	.tts-load-err {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+		margin: 0 0 0.55rem;
+		color: var(--err);
+	}
+	.dismiss-err {
+		background: none;
+		border: none;
+		color: inherit;
+		cursor: pointer;
+		padding: 0 0.25rem;
+		font-size: var(--fs-md);
+		line-height: 1;
+		min-height: 0;
 	}
 	/* Inbound messages (peer agent / environment notify): right-flushed bubbles
 	   (like the operator) in distinct colors. The chatbot's own output stays left

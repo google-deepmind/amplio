@@ -47,33 +47,18 @@ const (
 	voiceClientWriteWait = 5 * time.Second
 )
 
-// voiceLiveLimits allows unit tests to tighten per-session caps without
-// mutating package globals (keeping tests parallel and -race clean).
+// voiceLiveLimits are the per-session live caps. SetVoice installs the
+// defaults; tests tighten them per Server instead of mutating package globals.
 type voiceLiveLimits struct {
 	maxDuration time.Duration
 	finalizeMax time.Duration
 	maxPCMBytes int
 }
 
-func (s *Server) liveMaxDuration() time.Duration {
-	if s.voiceLimit.maxDuration > 0 {
-		return s.voiceLimit.maxDuration
-	}
-	return voiceLiveMaxDuration
-}
-
-func (s *Server) liveFinalizeMax() time.Duration {
-	if s.voiceLimit.finalizeMax > 0 {
-		return s.voiceLimit.finalizeMax
-	}
-	return voiceLiveFinalizeMax
-}
-
-func (s *Server) liveMaxPCMBytes() int {
-	if s.voiceLimit.maxPCMBytes > 0 {
-		return s.voiceLimit.maxPCMBytes
-	}
-	return voiceLiveMaxPCMBytes
+var defaultVoiceLiveLimits = voiceLiveLimits{
+	maxDuration: voiceLiveMaxDuration,
+	finalizeMax: voiceLiveFinalizeMax,
+	maxPCMBytes: voiceLiveMaxPCMBytes,
 }
 
 func acquireSlot(sem chan struct{}) (release func(), ok bool) {
@@ -296,7 +281,7 @@ func (s *Server) handleVoiceLive(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	// Enforce a hard maximum duration so an idle tab never pins a Vertex stream.
-	maxTimer := time.AfterFunc(s.liveMaxDuration(), func() {
+	maxTimer := time.AfterFunc(s.voiceLimit.maxDuration, func() {
 		if stopped.CompareAndSwap(false, true) {
 			_ = liveSess.EndAudio()
 		}
@@ -304,7 +289,7 @@ func (s *Server) handleVoiceLive(w http.ResponseWriter, r *http.Request) {
 	})
 	defer maxTimer.Stop()
 
-	maxPCM := s.liveMaxPCMBytes()
+	maxPCM := s.voiceLimit.maxPCMBytes
 	totalPCM := 0
 	for {
 		msgType, data, err := clientWS.ReadMessage()
@@ -360,7 +345,7 @@ func (s *Server) handleVoiceLive(w http.ResponseWriter, r *http.Request) {
 
 waitFinalize:
 	if stopped.Load() {
-		timer := time.NewTimer(s.liveFinalizeMax())
+		timer := time.NewTimer(s.voiceLimit.finalizeMax)
 		defer timer.Stop()
 		select {
 		case <-forwardDone:

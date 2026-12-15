@@ -30,6 +30,7 @@ import (
 
 	amlog "amplio/internal/log"
 	"amplio/internal/voice"
+	"amplio/internal/voice/voicedefaults"
 
 	"cloud.google.com/go/auth"
 	"github.com/gorilla/websocket"
@@ -145,8 +146,8 @@ func TestServer_VoiceUnaryAndLiveEndToEnd(t *testing.T) {
 	vc, err := voice.NewClient(voice.Config{
 		Project:     "demo-proj",
 		Location:    "global",
-		Model:       voice.DefaultModel,
-		LiveModel:   voice.DefaultLiveModel,
+		Model:       voicedefaults.Model,
+		LiveModel:   voicedefaults.LiveModel,
 		Mode:        "smart",
 		Languages:   []string{"cmn-Hans-CN", "en-US"},
 		BaseURL:     mockVertex.URL,
@@ -584,7 +585,7 @@ func TestServer_VoiceLiveCapsCancelAndFinalizeTimeout(t *testing.T) {
 		defer mockVertex.Close()
 		vc, err := voice.NewClient(voice.Config{
 			Project:     "demo-proj",
-			LiveModel:   voice.DefaultLiveModel,
+			LiveModel:   voicedefaults.LiveModel,
 			WSBaseURL:   "ws" + strings.TrimPrefix(mockVertex.URL, "http"),
 			TokenSource: fakeVoiceTokenProvider{},
 		})
@@ -666,7 +667,7 @@ func TestServer_VoiceLiveCapsCancelAndFinalizeTimeout(t *testing.T) {
 
 		vc, err := voice.NewClient(voice.Config{
 			Project:     "demo-proj",
-			LiveModel:   voice.DefaultLiveModel,
+			LiveModel:   voicedefaults.LiveModel,
 			WSBaseURL:   "ws" + strings.TrimPrefix(mockVertex.URL, "http"),
 			TokenSource: fakeVoiceTokenProvider{},
 		})
@@ -744,7 +745,7 @@ func TestServer_VoiceLiveCapsCancelAndFinalizeTimeout(t *testing.T) {
 
 		vc, err := voice.NewClient(voice.Config{
 			Project:     "demo-proj",
-			LiveModel:   voice.DefaultLiveModel,
+			LiveModel:   voicedefaults.LiveModel,
 			WSBaseURL:   "ws" + strings.TrimPrefix(mockVertex.URL, "http"),
 			TokenSource: fakeVoiceTokenProvider{},
 		})
@@ -796,7 +797,7 @@ func TestServer_VoiceLiveCapsCancelAndFinalizeTimeout(t *testing.T) {
 
 		vc, err := voice.NewClient(voice.Config{
 			Project:     "demo-proj",
-			LiveModel:   voice.DefaultLiveModel,
+			LiveModel:   voicedefaults.LiveModel,
 			WSBaseURL:   "ws" + strings.TrimPrefix(mockVertex.URL, "http"),
 			TokenSource: fakeVoiceTokenProvider{},
 		})

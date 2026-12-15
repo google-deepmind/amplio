@@ -79,8 +79,9 @@ function escapeHtml(s: string): string {
 
 // renderMathToHtml compiles a single LaTeX expression via KaTeX with untrusted-
 // input hardening (trust: false blocks \href/\url/\htmlClass/\htmlStyle;
-// maxSize: 10 caps user-specified dimensions like \raisebox/\rule to 10em to
-// limit UI-spoofing offsets, paired with `contain: paint` on message bodies;
+// maxSize: 10 caps positive user sizes like \raisebox{50em} or \rule at 10em,
+// but negative ones like \kern{-50em} or \raisebox{-50em} pass through, so it
+// is `contain: paint` on message bodies that keeps output inside its message;
 // maxExpand: 1000 pins KaTeX's default macro-expansion bound; strict: false
 // silences harmless CJK Unicode warnings inside \text{...}). Never throws.
 export function renderMathToHtml(tex: string, displayMode: boolean): string {
@@ -221,6 +222,17 @@ function isBackslashDelimForbiddenPrev(ch: string | undefined): boolean {
 	return isAsciiAlnum(ch) || ch === '/';
 }
 
+// True for a `\[`/`\(` pair inside a quoted regex such as `r"\[(\d+)\]"`,
+// `'\[a-z\]+'` or `r'\(\d+\)'`: the quote before the opener recurs after the
+// closer, before any whitespace.
+function isQuotedRegex(src: string, after: number, prevChar: string | undefined): boolean {
+	if (prevChar !== '"' && prevChar !== "'") return false;
+	for (let i = after; i < src.length && !isWhitespace(src[i]); i++) {
+		if (src[i] === prevChar) return true;
+	}
+	return false;
+}
+
 function isInlineCloseForbiddenNext(ch: string | undefined): boolean {
 	if (!ch) return false;
 	// Also forbid `{` and `(` so mixed shell/Make expansions like `$HOME/${USER}`,
@@ -244,15 +256,67 @@ function isBlankLineBreak(src: string, nlIdx: number): boolean {
 	return j < src.length && (src[j] === '\n' || src[j] === '\r');
 }
 
-function hasBlankLineBetween(src: string, from: number, to: number): boolean {
-	let p = from;
-	while (p < to) {
-		const nl = src.indexOf('\n', p);
-		if (nl < 0 || nl >= to) break;
-		if (isBlankLineBreak(src, nl)) return true;
-		p = nl + 1;
+// True when an odd run of backslashes precedes src[at].
+function isEscaped(src: string, at: number): boolean {
+	let bs = 0;
+	while (at - 1 - bs >= 0 && src[at - 1 - bs] === '\\') bs++;
+	return bs % 2 === 1;
+}
+
+// Forward searches over one source string, memoized so that many unclosed
+// openers in a paragraph cost O(n) in total instead of each rescanning to the
+// paragraph end. Answers are cached as distances from the string's end, which
+// stay valid for every suffix of it: `src.slice(i)` here, and the shrinking
+// `src` marked passes to a tokenizer within one inline run. A cached answer
+// also answers any later query starting between the earlier one and it.
+class SourceScan {
+	// key -> [query start, answer (a match, or the search bound when none), matched],
+	// with both positions measured from the end of the string.
+	private readonly spans = new Map<string, [number, number, boolean]>();
+
+	private cached(key: string, src: string, from: number, search: () => [number, boolean]): number {
+		const fromEnd = src.length - from;
+		const span = this.spans.get(key);
+		if (span && fromEnd <= span[0] && fromEnd >= span[1]) {
+			return span[2] ? src.length - span[1] : -1;
+		}
+		const [at, matched] = search();
+		this.spans.set(key, [fromEnd, src.length - at, matched]);
+		return matched ? at : -1;
 	}
-	return false;
+
+	// Index of the first blank line break at or after `from`, or src.length.
+	paragraphEnd(src: string, from: number): number {
+		return this.cached('para', src, from, () => {
+			let nl = src.indexOf('\n', from);
+			while (nl >= 0 && !isBlankLineBreak(src, nl)) nl = src.indexOf('\n', nl + 1);
+			return [nl < 0 ? src.length : nl, true];
+		});
+	}
+
+	// Index of the first line break at or after `from`, or src.length.
+	lineEnd(src: string, from: number): number {
+		return this.cached('line', src, from, () => {
+			const nl = src.indexOf('\n', from);
+			return [nl < 0 ? src.length : nl, true];
+		});
+	}
+
+	// Index of the first `needle` at or after `from` that ends before the
+	// paragraph end (the line end with `line`), or -1. Unless `raw`, it skips an
+	// occurrence escaped by an odd run of backslashes, so `\\]` (a LaTeX line
+	// break, then `]`) does not close `\[` while `\\\]` does.
+	closer(src: string, from: number, needle: string, { line = false, raw = false } = {}): number {
+		const end = line ? this.lineEnd(src, from) : this.paragraphEnd(src, from);
+		return this.cached(`${line ? 'l' : 'p'}${raw ? 'r' : 'e'}${needle}`, src, from, () => {
+			// Search a view cut at `end` so a distant match past it is never scanned for.
+			const view = src.slice(0, end);
+			for (let at = view.indexOf(needle, from); at >= 0; at = view.indexOf(needle, at + 1)) {
+				if (raw || !isEscaped(src, at)) return [at, true];
+			}
+			return [end, false];
+		});
+	}
 }
 
 function hasUnescapedBacktick(src: string, from: number, to: number): boolean {
@@ -268,52 +332,17 @@ function hasUnescapedBacktick(src: string, from: number, to: number): boolean {
 	return false;
 }
 
-// Scan for closing `$$` starting at `from`. Skips backslash-escaped `\$`
-// (odd preceding backslashes) and aborts on blank lines. Uses native `indexOf`
-// so unclosed delimiters never run a slow char-by-char loop over large text.
-function findDoubleDollarClose(src: string, from: number): number {
-	let pos = from;
-	let checked = from;
-	while ((pos = src.indexOf('$$', pos)) >= 0) {
-		if (hasBlankLineBetween(src, checked, pos)) return -1;
-		checked = pos;
-		let bs = 0;
-		while (pos - 1 - bs >= from && src[pos - 1 - bs] === '\\') bs++;
-		if (bs % 2 === 0) return pos;
-		pos += 1;
-	}
-	return -1;
-}
-
-// Scan for closing `\]` or `\)` starting at `from`. Skips `\\` (LaTeX line
-// break) so `\\]` does not prematurely close `\[` while `\\\]` does.
-function findBackslashClose(src: string, from: number, closeChar: ']' | ')'): number {
-	const needle = `\\${closeChar}`;
-	let pos = from;
-	let checked = from;
-	while ((pos = src.indexOf(needle, pos)) >= 0) {
-		if (hasBlankLineBetween(src, checked, pos)) return -1;
-		checked = pos;
-		let bs = 0;
-		while (pos - 1 - bs >= from && src[pos - 1 - bs] === '\\') bs++;
-		if (bs % 2 === 0) return pos;
-		pos += 2;
-	}
-	return -1;
-}
-
 // Match a top-level `\begin{ENV}...\end{ENV}` at index 0, handling nested
 // occurrences of the same environment name. Aborts on blank lines (TeX forbids
 // `\par` inside math environments) so an unclosed `\begin{align}` during
 // streaming cannot swallow later paragraphs/fences or cause O(N²) rescanning.
-function matchEnvironmentAt(src: string): { end: number; tex: string } | null {
+function matchEnvironmentAt(src: string, scan: SourceScan): { end: number; tex: string } | null {
 	const open = /^\\begin\{([A-Za-z]+\*?)\}/.exec(src);
 	if (!open || !MATH_ENVS.has(open[1])) return null;
 	const env = open[1];
 	const openTag = `\\begin{${env}}`;
 	const closeTag = `\\end{${env}}`;
-	const firstClose = src.indexOf(closeTag, open[0].length);
-	if (firstClose < 0 || hasBlankLineBetween(src, open[0].length, firstClose)) return null;
+	if (scan.closer(src, open[0].length, closeTag, { raw: true }) < 0) return null;
 	let depth = 1;
 	for (let i = open[0].length; i < src.length; i++) {
 		const ch = src[i];
@@ -354,6 +383,13 @@ function matchBlockLineEnd(src: string, from: number): number {
 	return -1;
 }
 
+// True when the `$$` at `at` is alone on its line, spaces and tabs aside.
+function standsAlone(src: string, at: number): boolean {
+	let i = at;
+	while (i > 0 && (src[i - 1] === ' ' || src[i - 1] === '\t')) i--;
+	return src[i - 1] === '\n' && matchBlockLineEnd(src, at + 2) >= 0;
+}
+
 // Avoid treating escaped plain-text bracketed tags/notes like `\[1\]`,
 // `\[TODO\]`, `\[see docs\]`, or `\[optional\]` as display math (while keeping
 // single-letter variables like `\[x\]` and any expression with math symbols).
@@ -366,7 +402,11 @@ function isPlainBracketTag(body: string): boolean {
 //   - `$$ ... $$` (single- or multi-line, ending the line)
 //   - `\[ ... \]` (single- or multi-line, ending the line)
 //   - `\begin{ENV} ... \end{ENV}` (ending the line)
-export function matchBlockMath(src: string, hints: DocHints = ALL_HINTS): MathMatch | null {
+export function matchBlockMath(
+	src: string,
+	hints: DocHints = ALL_HINTS,
+	scan = new SourceScan(),
+): MathMatch | null {
 	// Per CommonMark §2.2/§4.4, 4+ spaces or ANY leading tab begins an indented
 	// code block — consuming at most 3 spaces leaves a 4th space or tab at
 	// `rest[0]`, so none of the openers below match.
@@ -375,7 +415,7 @@ export function matchBlockMath(src: string, hints: DocHints = ALL_HINTS): MathMa
 
 	const rest = src.slice(indent);
 	if (hints.hasDoubleDollar && rest.startsWith('$$')) {
-		const close = findDoubleDollarClose(rest, 2);
+		const close = scan.closer(rest, 2, '$$');
 		if (close < 0) return null;
 		const tex = rest.slice(2, close).trim();
 		if (!tex) return null;
@@ -385,7 +425,7 @@ export function matchBlockMath(src: string, hints: DocHints = ALL_HINTS): MathMa
 	}
 
 	if (hints.hasBracketClose && rest.startsWith('\\[')) {
-		const close = findBackslashClose(rest, 2, ']');
+		const close = scan.closer(rest, 2, '\\]');
 		if (close < 0) return null;
 		const tex = rest.slice(2, close).trim();
 		if (!tex || isPlainBracketTag(tex)) return null;
@@ -395,7 +435,7 @@ export function matchBlockMath(src: string, hints: DocHints = ALL_HINTS): MathMa
 	}
 
 	if (hints.hasEnvClose && rest.startsWith('\\begin{')) {
-		const env = matchEnvironmentAt(rest);
+		const env = matchEnvironmentAt(rest, scan);
 		if (!env) return null;
 		const end = matchBlockLineEnd(rest, env.end);
 		if (end < 0) return null;
@@ -416,6 +456,7 @@ export function findBlockMathStart(src: string, hints: DocHints = ALL_HINTS): nu
 	if (!hints.anyBlock) return undefined;
 	const firstNl = src.indexOf('\n');
 	if (firstNl < 0 || isBlankLineBreak(src, firstNl)) return undefined;
+	const scan = new SourceScan();
 	let lineStart = firstNl + 1;
 	while (lineStart < src.length) {
 		let j = lineStart;
@@ -427,7 +468,7 @@ export function findBlockMathStart(src: string, hints: DocHints = ALL_HINTS): nu
 			(c0 === '\\' &&
 				((hints.hasBracketClose && c1 === '[') ||
 					(hints.hasEnvClose && c1 === 'b' && src.startsWith('\\begin{', j))));
-		if (maybe && matchBlockMath(src.slice(lineStart), hints)) return lineStart;
+		if (maybe && matchBlockMath(src.slice(lineStart), hints, scan)) return lineStart;
 		const nl = src.indexOf('\n', lineStart);
 		if (nl < 0 || isBlankLineBreak(src, nl)) break;
 		lineStart = nl + 1;
@@ -439,31 +480,46 @@ export function findBlockMathStart(src: string, hints: DocHints = ALL_HINTS): nu
 // character immediately preceding `src[0]` in the enclosing text (if known),
 // used to reject single `$` attached to a preceding alphanumeric (`US$5`,
 // `foo$bar$`) and regex delimiters (`sed 's/\(foo\)bar/\1/'`, `r"\[(\d+)\]"`).
+// Share one `scan` only across calls on suffixes of the same string.
 export function matchInlineMath(
 	src: string,
 	prevChar?: string,
 	hints: DocHints = ALL_HINTS,
+	scan = new SourceScan(),
 ): MathMatch | null {
-	// 1. Mid-line `$$ ... $$` (display mode inside a paragraph or bubble).
+	// 1. Mid-line `$$ ... $$` (display mode inside a paragraph or bubble). Shell
+	//    and Make use `$$` too (`echo $$HOME:$$PATH`, `lock.$$`, a PID on each of
+	//    two lines), so it must not follow a letter, digit, `_`, `.`, `:` or `/`,
+	//    and it closes on its own line, unless it ends that line and the closing
+	//    `$$` stands alone on a later one (`The objective is: $$` over a formula).
+	//    On one line, words without TeX syntax between two `$$` are prose between
+	//    two PIDs (`In bash $$ is the PID; kill $$`).
 	if (hints.hasDoubleDollar && src.startsWith('$$')) {
-		const close = findDoubleDollarClose(src, 2);
-		if (close < 0) return null;
+		if (isAsciiAlnum(prevChar) || (prevChar !== undefined && '_.:/'.includes(prevChar))) {
+			return null;
+		}
+		let close = scan.closer(src, 2, '$$', { line: true });
+		const sameLine = close >= 0;
+		if (!sameLine) {
+			if (src.slice(2, scan.lineEnd(src, 2)).trim()) return null;
+			close = scan.closer(src, 2, '$$');
+			if (close < 0 || !standsAlone(src, close)) return null;
+		}
 		if (isInlineCloseForbiddenNext(src[close + 2])) return null;
 		if (hasUnescapedBacktick(src, 2, close)) return null;
 		const tex = src.slice(2, close).trim();
-		if (!tex) return null;
+		if (!tex || (sameLine && /\s/.test(tex) && !/[\\^_{}=+]/.test(tex))) return null;
 		return { raw: src.slice(0, close + 2), tex, displayMode: true };
 	}
 
 	// 2. Inline `\[ ... \]` (display mode).
 	if (hints.hasBracketClose && src.startsWith('\\[')) {
 		if (isBackslashDelimForbiddenPrev(prevChar)) return null;
-		const close = findBackslashClose(src, 2, ']');
+		const close = scan.closer(src, 2, '\\]');
 		if (close < 0) return null;
 		// Escaped Markdown link `\[text\](url)` is not math.
 		if (src[close + 2] === '(') return null;
-		// Quoted regex literal like `r"\[(\d+)\]"` or `'\[a-z\]'` is not math.
-		if ((prevChar === '"' || prevChar === "'") && src[close + 2] === prevChar) return null;
+		if (isQuotedRegex(src, close + 2, prevChar)) return null;
 		const tex = src.slice(2, close).trim();
 		if (!tex || isPlainBracketTag(tex)) return null;
 		return { raw: src.slice(0, close + 2), tex, displayMode: true };
@@ -472,8 +528,9 @@ export function matchInlineMath(
 	// 3. Inline `\( ... \)` (inline mode).
 	if (hints.hasParenClose && src.startsWith('\\(')) {
 		if (isBackslashDelimForbiddenPrev(prevChar)) return null;
-		const close = findBackslashClose(src, 2, ')');
+		const close = scan.closer(src, 2, '\\)');
 		if (close < 0) return null;
+		if (isQuotedRegex(src, close + 2, prevChar)) return null;
 		const tex = src.slice(2, close).trim();
 		if (!tex) return null;
 		return { raw: src.slice(0, close + 2), tex, displayMode: false };
@@ -481,7 +538,7 @@ export function matchInlineMath(
 
 	// 4. Inline `\begin{ENV} ... \end{ENV}` (display mode so align/equation work).
 	if (hints.hasEnvClose && src.startsWith('\\begin{')) {
-		const env = matchEnvironmentAt(src);
+		const env = matchEnvironmentAt(src, scan);
 		if (!env) return null;
 		return { raw: env.tex, tex: env.tex, displayMode: true };
 	}
@@ -525,18 +582,17 @@ export function matchInlineMath(
 	return null;
 }
 
-// Find the earliest candidate inline math opener in `src`, jumping directly
-// between `$` and `\` via native `indexOf` so large non-math paragraphs do not
-// degrade to quadratic character-by-character scanning in `marked`.
+// Find the earliest candidate inline math opener in `src`. One regex finds
+// whichever of `$` and `\` comes first, so neither a large non-math paragraph
+// nor a single distant `$` or `\` is rescanned on each of `marked`'s calls.
 export function findInlineMathStart(src: string, hints: DocHints = ALL_HINTS): number | undefined {
 	if (!hints.anyInline) return undefined;
 	const wantDollar = hints.hasSingleDollar || hints.hasDoubleDollar;
 	const wantSlash = hints.hasParenClose || hints.hasBracketClose || hints.hasEnvClose;
-	let nextDollar = wantDollar ? src.indexOf('$', 0) : -1;
-	let nextSlash = wantSlash ? src.indexOf('\\', 0) : -1;
-	while (nextDollar >= 0 || nextSlash >= 0) {
-		if (nextSlash >= 0 && (nextDollar < 0 || nextSlash < nextDollar)) {
-			const i = nextSlash;
+	const re = wantDollar && wantSlash ? /[$\\]/g : wantDollar ? /\$/g : /\\/g;
+	for (let m = re.exec(src); m; m = re.exec(src)) {
+		const i = m.index;
+		if (src[i] === '\\') {
 			const next = src[i + 1];
 			if (next === '(' && hints.hasParenClose) {
 				if (i === 0 || !isBackslashDelimForbiddenPrev(src[i - 1])) return i;
@@ -546,34 +602,25 @@ export function findInlineMathStart(src: string, hints: DocHints = ALL_HINTS): n
 				return i;
 			}
 			// Skip escaped char pair (`\\`, `\$`, etc.) so `\\(` and `\$` are ignored.
-			const after = i + 2;
-			nextSlash = src.indexOf('\\', after);
-			if (nextDollar >= 0 && nextDollar < after) nextDollar = src.indexOf('$', after);
-		} else {
-			const i = nextDollar;
-			if (src[i + 1] === '$') {
-				if (hints.hasDoubleDollar) return i;
-				nextDollar = src.indexOf('$', i + 2);
-				continue;
-			}
-			if (hints.hasSingleDollar && (i === 0 || !isAsciiAlnum(src[i - 1]))) return i;
-			nextDollar = src.indexOf('$', i + 1);
+			re.lastIndex = i + 2;
+		} else if (src[i + 1] === '$') {
+			if (hints.hasDoubleDollar) return i;
+			re.lastIndex = i + 2;
+		} else if (hints.hasSingleDollar && (i === 0 || !isAsciiAlnum(src[i - 1]))) {
+			return i;
 		}
 	}
 	return undefined;
 }
 
-// Extract the trailing character of the immediately preceding inline token (if
-// any) so `matchInlineMath` can enforce the no-preceding-alnum rule at token
-// boundaries.
-function prevTokenChar(tokens: Token[]): string | undefined {
-	if (tokens.length === 0) return undefined;
-	const prev = tokens[tokens.length - 1];
-	const raw = prev?.raw;
-	if (!raw) return undefined;
-	// Only plain text tokens carry a directly abutting word character; formatted
-	// tokens like `**bold**` end in `*` (not alnum) anyway.
-	return prev.type === 'text' ? raw[raw.length - 1] : undefined;
+// The character just before `src` when the preceding inline token is plain
+// text, so `matchInlineMath` can enforce its preceding-character rules at token
+// boundaries (formatted tokens like `**bold**` end in `*`, which no rule
+// rejects). It is read from `source`, the string `src` is a suffix of, not from
+// the token's `raw`: marked grows a text run's `raw` by concatenation, and
+// indexing it would flatten the whole run on every call.
+function prevTokenChar(tokens: Token[], source: string, src: string): string | undefined {
+	return tokens.at(-1)?.type === 'text' ? source[source.length - src.length - 1] : undefined;
 }
 
 interface MathToken {
@@ -594,6 +641,10 @@ export function createMathExtension(
 ): MarkedExtension {
 	let plainTextDepth = 0;
 	let hints: DocHints = ALL_HINTS;
+	// marked hands every inline tokenizer call over one source the same tokens
+	// array, and tries the tokenizer at each position before lexing text there,
+	// so the first call's `src` holds every text token a later call looks back on.
+	const inlineSources = new WeakMap<Token[], { text: string; scan: SourceScan }>();
 	return {
 		hooks: {
 			preprocess(markdown: string) {
@@ -656,7 +707,10 @@ export function createMathExtension(
 				},
 				tokenizer(src: string, tokens: Token[]) {
 					if (!hints.anyInline) return undefined;
-					const hit = matchInlineMath(src, prevTokenChar(tokens), hints);
+					let source = inlineSources.get(tokens);
+					if (!source) inlineSources.set(tokens, (source = { text: src, scan: new SourceScan() }));
+					const prev = prevTokenChar(tokens, source.text, src);
+					const hit = matchInlineMath(src, prev, hints, source.scan);
 					if (!hit) return undefined;
 					return {
 						type: 'mathInline',
@@ -740,6 +794,7 @@ export function renderPlainWithMath(text: string | undefined | null): string {
 	if (!text) return '';
 	const docHints = scanDocHints(text);
 	if (!docHints.anyInline) return escapeHtml(text);
+	const scan = new SourceScan();
 
 	// Track last closer offset per delimiter so unclosed delimiters past the last
 	// closer skip in O(1) without slicing or rescanning to EOF.
@@ -818,7 +873,7 @@ export function renderPlainWithMath(text: string | undefined | null): string {
 		// blank lines above and below the block-level `.katex-display`.
 		if (atLineStart && (ch === '$' || ch === '\\' || ch === ' ')) {
 			const posHints = hintsAt(i);
-			const blk = posHints.anyBlock ? matchBlockMath(text.slice(i), posHints) : null;
+			const blk = posHints.anyBlock ? matchBlockMath(text.slice(i), posHints, scan) : null;
 			if (blk) {
 				// Trim a single newline immediately before this standalone block (if
 				// there was preceding text on an earlier line) so pre-wrap doesn't add
@@ -841,7 +896,9 @@ export function renderPlainWithMath(text: string | undefined | null): string {
 		if (ch === '$' || ch === '\\') {
 			const posHints = hintsAt(i);
 			const prev = afterEscapedBoundary ? undefined : i > 0 ? text[i - 1] : undefined;
-			const hit = posHints.anyInline ? matchInlineMath(text.slice(i), prev, posHints) : null;
+			const hit = posHints.anyInline
+				? matchInlineMath(text.slice(i), prev, posHints, scan)
+				: null;
 			if (hit) {
 				flushPlain(i);
 				out += renderMathToHtml(hit.tex, hit.displayMode);

@@ -243,9 +243,10 @@ textarea {
 	overflow-wrap: anywhere;
 	min-width: 0;
 	/* Scope KaTeX auto-numbered equations per message/markdown surface and clip
-	   painted descendants (e.g. `\smash{\raisebox{...}}`) to the message body so
-	   untrusted LaTeX cannot paint over surrounding UI. Copy buttons sit outside
-	   `.md` and are unaffected. */
+	   painted descendants (e.g. `\smash{\raisebox{...}}`, or raw HTML styled
+	   `position: fixed`, which paint containment also anchors here) to the message
+	   body so untrusted LaTeX or HTML cannot paint over surrounding UI. Copy
+	   buttons sit outside `.md` and are unaffected. */
 	counter-reset: katexEqnNo mmlEqnNo;
 	contain: paint;
 }

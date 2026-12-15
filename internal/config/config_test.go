@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -705,5 +706,28 @@ vocabulary = ["Amplio", "WebSocket", "Amplio"]
 	}}).VoiceResolved()
 	if err != nil || v.Enabled || v.TTS.Enabled {
 		t.Errorf("voice enabled=false with tts enabled=true: got (%+v, %v), want disabled", v, err)
+	}
+}
+
+// Config is imported nearly everywhere, so it takes the voice defaults from the
+// voicedefaults leaf rather than importing internal/voice and its Vertex AI and
+// WebSocket dependencies.
+func TestConfigDoesNotImportVoice(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	banned := []byte(strconv.Quote("amplio/internal/voice"))
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(src, banned) {
+			t.Errorf("%s imports amplio/internal/voice; use amplio/internal/voice/voicedefaults", name)
+		}
 	}
 }

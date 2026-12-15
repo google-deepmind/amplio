@@ -19,23 +19,46 @@
 
 import type { Component } from "svelte";
 import type { TTSPlayer } from "#lib/ttsPlayer.svelte.ts";
+import { newTTSAudioContext } from "#lib/webAudio.ts";
 
-interface WebkitAudioWindow extends Window {
-  webkitAudioContext?: typeof AudioContext;
+type TTSChunks = { player: TTSPlayer; SpeakBar: Component<{ key: string }> };
+
+async function importTTSChunks(): Promise<TTSChunks> {
+  const [playerMod, barMod] = await Promise.all([
+    import("#lib/ttsPlayer.svelte.ts"),
+    import("#lib/components/SpeakBar.svelte"),
+  ]);
+  return { player: playerMod.ttsPlayer, SpeakBar: barMod.default };
 }
 
-class TTSController {
+export class TTSController {
   player = $state<TTSPlayer | null>(null);
   SpeakBar = $state<Component<{ key: string }> | null>(null);
+  // Why the player couldn't load for a message (by key): with no SpeakBar to
+  // show it, the chat shows it in the bar's place.
+  loadError = $state<{ key: string; message: string } | null>(null);
   #pendingKey = $state<string | null>(null);
   #loading: Promise<TTSPlayer> | null = null;
   #loadGen = 0;
+  #importChunks: () => Promise<TTSChunks>;
+
+  constructor(importChunks = importTTSChunks) {
+    this.#importChunks = importChunks;
+  }
 
   isActive(key: string): boolean {
     if (this.player) {
       return this.player.activeKey === key && this.player.status !== "idle";
     }
     return this.#pendingKey === key;
+  }
+
+  errorFor(key: string): string {
+    return this.loadError?.key === key ? this.loadError.message : "";
+  }
+
+  clearError(): void {
+    this.loadError = null;
   }
 
   toggle(key: string, text: string): void {
@@ -49,23 +72,13 @@ class TTSController {
     }
     const gen = ++this.#loadGen;
     this.#pendingKey = key;
+    this.loadError = null;
 
     // Create & unlock AudioContext synchronously inside the user gesture so
     // Safari/iOS autoplay policy allows audio once the lazy chunk loads.
-    let preCtx: AudioContext | null = null;
-    if (typeof window !== "undefined") {
-      const AC =
-        window.AudioContext ?? (window as WebkitAudioWindow).webkitAudioContext;
-      if (AC) {
-        try {
-          preCtx = new AC({ sampleRate: 24000 });
-        } catch {
-          preCtx = new AC();
-        }
-        if (preCtx.state === "suspended") {
-          void preCtx.resume().catch(() => {});
-        }
-      }
+    const preCtx = newTTSAudioContext();
+    if (preCtx?.state === "suspended") {
+      void preCtx.resume().catch(() => {});
     }
 
     void this.#load()
@@ -80,9 +93,13 @@ class TTSController {
         p.adoptAudioContext(preCtx);
         p.toggle(key, text);
       })
-      .catch(() => {
+      .catch((err) => {
+        // Typically a tab left open across a server upgrade: the old chunks
+        // are gone. Listen again retries.
         if (gen === this.#loadGen) {
           this.#pendingKey = null;
+          const why = err instanceof Error ? err.message : String(err);
+          this.loadError = { key, message: `Couldn't load audio playback (${why}). Reload the page and try again.` };
         }
         if (preCtx && preCtx.state !== "closed") {
           void preCtx.close().catch(() => {});
@@ -93,20 +110,18 @@ class TTSController {
   stop(): void {
     this.#loadGen++;
     this.#pendingKey = null;
+    this.loadError = null;
     this.player?.stop();
   }
 
   #load(): Promise<TTSPlayer> {
     if (this.player) return Promise.resolve(this.player);
     if (!this.#loading) {
-      this.#loading = Promise.all([
-        import("#lib/ttsPlayer.svelte.ts"),
-        import("#lib/components/SpeakBar.svelte"),
-      ])
-        .then(([playerMod, barMod]) => {
-          this.SpeakBar = barMod.default;
-          this.player = playerMod.ttsPlayer;
-          return playerMod.ttsPlayer;
+      this.#loading = this.#importChunks()
+        .then(({ player, SpeakBar }) => {
+          this.SpeakBar = SpeakBar;
+          this.player = player;
+          return player;
         })
         .catch((err) => {
           this.#loading = null;

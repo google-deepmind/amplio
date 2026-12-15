@@ -14,7 +14,8 @@
  * limitations under the License.
  */
 
-// Pure helpers for voice dictation text formatting and 16 kHz PCM/WAV audio.
+// Pure helpers for voice dictation: transcript formatting, and when Escape
+// cancels a recording.
 
 const CJK_CLOSING_PUNCT = new Set([
   "、",
@@ -173,4 +174,21 @@ export function insertTranscript(
     text: before + inserted + trail + after,
     caret: before.length + inserted.length,
   };
+}
+
+/**
+ * Reports whether an Escape keydown should cancel the recording in `composer`
+ * (the form around the mic). It doesn't while an IME composes, once another
+ * handler claimed the key, or while a modal dialog or one of the composer's
+ * pickers or option forms is open: a picker only claims Escape while it holds
+ * the focus, and Safari and macOS Firefox don't focus a clicked button.
+ */
+export function escapeCancelsRecording(
+  e: Pick<KeyboardEvent, "key" | "isComposing" | "defaultPrevented">,
+  doc: Pick<ParentNode, "querySelector">,
+  composer: Pick<ParentNode, "querySelector"> | null | undefined,
+): boolean {
+  if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return false;
+  if (doc.querySelector("dialog[open]")) return false;
+  return !composer?.querySelector('[aria-expanded="true"]');
 }

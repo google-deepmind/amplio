@@ -108,10 +108,17 @@ func TestClient_SpeakStream_BriefPipelinedAndDesignedVoiceOmitsStyle(t *testing.
 	t.Parallel()
 	var ttsTexts []string
 	var styleSeen string
+	var briefGen briefGenConfig
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		if strings.Contains(r.URL.Path, "gemini-3.8-flash:") {
+			var req briefRequestBody
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			briefGen = req.GenerationConfig
 			// Stream thought part (must be ignored) + short para + 2nd para + final para.
 			fmt.Fprint(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"internal thought\",\"thought\":true}]}}]}\n\n")
 			fmt.Fprint(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"先说结论。\\n\\n这里有足够长的第二段内容用来触发流式分段，确保短段落不会卡住整个流水线，可以很快吐出音频。\\n\\n\"}]}}]}\n\n")
@@ -172,6 +179,11 @@ func TestClient_SpeakStream_BriefPipelinedAndDesignedVoiceOmitsStyle(t *testing.
 	}
 	if styleSeen != "" {
 		t.Errorf("custom designed voice_ should omit style, got %q", styleSeen)
+	}
+	// Thinking tokens count toward maxOutputTokens and MAX_TOKENS aborts
+	// playback, so the cap must sit well above a typical ~600-token brief.
+	if briefGen.MaxOutputTokens < 8192 || briefGen.ThinkingConfig == nil || briefGen.ThinkingConfig.ThinkingLevel != "LOW" {
+		t.Errorf("brief generationConfig = %+v (thinking %+v), want maxOutputTokens >= 8192 with LOW thinking", briefGen, briefGen.ThinkingConfig)
 	}
 	// 2 chunks (4 bytes each) + 1 paragraph silence (8640 bytes) = 8648 bytes.
 	if totalBytes != 4+paragraphPauseBytes+4 {
