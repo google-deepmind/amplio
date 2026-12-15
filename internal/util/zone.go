@@ -113,6 +113,11 @@ func ianaName(name string) string {
 func zoneNameByContent(data []byte, dirs []string) string {
 	var names []string
 	for _, dir := range dirs {
+		// WalkDir doesn't follow a symlinked root, and on macOS
+		// /usr/share/zoneinfo is one (to /var/db/timezone/zoneinfo).
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = resolved
+		}
 		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 			switch {
 			case err != nil:
