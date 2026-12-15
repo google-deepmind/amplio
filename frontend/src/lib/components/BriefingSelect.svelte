@@ -169,13 +169,14 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.35rem;
+		height: 2rem;
 		background: var(--bg-elev);
 		border: 1px solid var(--border);
 		color: var(--text);
 		border-radius: var(--radius-sm);
-		padding: 0.35rem 0.6rem;
+		padding: 0 0.55rem;
 		cursor: pointer;
-		font: inherit;
+		font-size: var(--fs-sm);
 	}
 	.caret {
 		display: inline-flex;

@@ -29,6 +29,7 @@ import (
 	"amplio/internal/runtime"
 	"amplio/internal/skills"
 	"amplio/internal/sysstat"
+	"amplio/internal/voice"
 )
 
 // RunDefaults are applied to runs started via the API (the server has one
@@ -97,6 +98,36 @@ type Server struct {
 
 	loops        *loop.Scheduler // nil = loops unavailable (see SetLoops)
 	loopDefaults LoopDefaults
+
+	// voice backs POST /api/voice/transcribe, GET /api/voice/live, and
+	// POST /api/voice/speak (nil = unconfigured → endpoints return 501).
+	voice      VoiceTranscriber
+	voiceSem   chan struct{}
+	ttsSem     chan struct{}
+	voiceLimit voiceLiveLimits
+}
+
+// VoiceTranscriber is the narrow server-side contract for speech-to-text and
+// text-to-speech. *voice.Client implements it.
+type VoiceTranscriber interface {
+	LiveEnabled() bool
+	Mode() string
+	Transcribe(ctx context.Context, req voice.TranscribeRequest) (string, error)
+	StartLive(ctx context.Context, opts voice.LiveOptions) (*voice.LiveSession, error)
+	TTSEnabled() bool
+	TTSBriefEnabled() bool
+	TTSVoice() string
+	SpeakStream(ctx context.Context, req voice.SpeakRequest, onPCM func([]byte) error) error
+}
+
+// SetVoice installs the speech-to-text / text-to-speech backend for the voice
+// endpoints. Set once at startup before serving.
+func (s *Server) SetVoice(v VoiceTranscriber) {
+	s.voice = v
+	if v != nil {
+		s.voiceSem = make(chan struct{}, maxConcurrentVoice)
+		s.ttsSem = make(chan struct{}, maxConcurrentTTS)
+	}
 }
 
 // SetSysStat installs the server-host status watcher behind GET /api/sysstat.
@@ -243,6 +274,10 @@ func (s *Server) Handler() http.Handler {
 	// LLM pre-flight tester: makes a real (billable) call, so write-gated.
 	mux.HandleFunc("POST /api/about/test-llm", s.requireAuth(s.handleTestLLM))
 	mux.HandleFunc("POST /api/workspaces/new", s.requireAuth(s.handleCreateWorkspace))
+	// Voice dictation & playback: billable Vertex AI calls, so write-gated.
+	mux.HandleFunc("POST /api/voice/transcribe", s.requireAuth(s.handleVoiceTranscribe))
+	mux.HandleFunc("GET /api/voice/live", s.requireAuth(s.handleVoiceLive))
+	mux.HandleFunc("POST /api/voice/speak", s.requireAuth(s.handleVoiceSpeak))
 
 	// Routes that depend on optional backends (e.g. workspace alias
 	// management). Stub in the OSS build; tagged file installs the real

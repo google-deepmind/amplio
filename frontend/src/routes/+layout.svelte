@@ -15,6 +15,7 @@
 -->
 
 <script lang="ts">
+	import 'katex/dist/katex.min.css';
 	import '../app.css';
 	import { onMount, untrack } from 'svelte';
 	import { page } from '$app/state';

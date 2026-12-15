@@ -15,6 +15,7 @@
 package gemini
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -1021,6 +1022,228 @@ func TestStream_ContinuationErrorsAndBudgetCap(t *testing.T) {
 		})
 		if acc.finishMsg != "" {
 			t.Errorf("finishMsg = %q, want empty after clean STOP hop", acc.finishMsg)
+		}
+	})
+}
+
+// TestContinuation_ThoughtSignatures pins thought-signature preservation across
+// continuation hops so a future refactor of respAcc.beginNextHop does not clear
+// textSig along with per-hop state.
+//
+// Note on single textSig overwrite: in standard single-thought-block multi-hop
+// turns, Gemini emits at most one text thoughtSignature (on the first hop that
+// emits visible text; later text hops emit none, and later tool calls carry
+// their own per-call signatures). If a later hop ever opened a second mid-text
+// thought block with no tool call, respAcc would overwrite gemini.text_sig_b64
+// with the later signature, which loses that earlier reasoning on replay rather
+// than causing a hard error.
+func TestContinuation_ThoughtSignatures(t *testing.T) {
+	zeroRetryDelay(t)
+
+	t.Run("streaming_empty_text_sig_on_hop_1_survives_unsigned_hop_2", func(t *testing.T) {
+		sig1Raw := []byte("hop1-text-sig")
+		sig1B64 := base64.StdEncoding.EncodeToString(sig1Raw)
+		tok1 := testContToken("sig-hop-1")
+
+		var mu sync.Mutex
+		calls := 0
+		p, closeSrv := newTestServerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			idx := calls
+			calls++
+			mu.Unlock()
+
+			switch idx {
+			case 0:
+				writeSSEChunks(w,
+					map[string]any{
+						"candidates": []any{map[string]any{
+							"content": map[string]any{
+								"role":  "model",
+								"parts": []any{map[string]any{"thought": true, "text": "thinking..."}},
+							},
+						}},
+					},
+					map[string]any{
+						"candidates": []any{map[string]any{
+							"content": map[string]any{
+								"role":  "model",
+								"parts": []any{map[string]any{"text": "First segment "}},
+							},
+						}},
+					},
+					map[string]any{
+						"candidates": []any{map[string]any{
+							"content": map[string]any{
+								"role":  "model",
+								"parts": []any{map[string]any{"text": "", "thoughtSignature": sig1B64}},
+							},
+							"finishReason":      "CONTINUATION",
+							"continuationToken": tok1,
+						}},
+					},
+				)
+			case 1:
+				writeSSEChunks(w, map[string]any{
+					"candidates": []any{map[string]any{
+						"content": map[string]any{
+							"role":  "model",
+							"parts": []any{map[string]any{"text": "second segment."}},
+						},
+						"finishReason": "STOP",
+					}},
+				})
+			default:
+				t.Errorf("unexpected extra hop %d", idx)
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		}, 1048576)
+		defer closeSrv()
+
+		st, err := p.Stream(t.Context(), llm.Request{
+			Messages: []llm.Message{{Role: llm.RoleUser, Content: "long answer"}},
+		})
+		if err != nil {
+			t.Fatalf("Stream: %v", err)
+		}
+		defer st.Close()
+		for st.Next() {
+		}
+		if err := st.Err(); err != nil {
+			t.Fatalf("st.Err: %v", err)
+		}
+		if calls != 2 {
+			t.Fatalf("calls = %d, want 2", calls)
+		}
+
+		resp := st.Response()
+		if resp.Content != "First segment second segment." {
+			t.Errorf("Content = %q, want %q", resp.Content, "First segment second segment.")
+		}
+		if resp.Thoughts != "thinking..." {
+			t.Errorf("Thoughts = %q, want %q", resp.Thoughts, "thinking...")
+		}
+		if got := decodeTextSig(resp.ProviderExtra); got != sig1B64 {
+			t.Errorf("ProviderExtra[%q] = %q, want %q", textSigKey, got, sig1B64)
+		}
+		if sigs := decodeSigs(resp.ProviderExtra); len(sigs) != 0 {
+			t.Errorf("ProviderExtra[%q] = %v, want empty", sigKey, sigs)
+		}
+
+		// Pin next-turn replay: stitched text carries sig_1 on its single model Part.
+		contents, err := convertMessages([]llm.Message{
+			{Role: llm.RoleUser, Content: "long answer"},
+			{Role: llm.RoleAssistant, Content: resp.Content, ProviderExtra: resp.ProviderExtra},
+			{Role: llm.RoleUser, Content: "follow-up"},
+		})
+		if err != nil {
+			t.Fatalf("convertMessages: %v", err)
+		}
+		if len(contents) != 3 || len(contents[1].Parts) != 1 {
+			t.Fatalf("replayed model turn parts = %+v, want 1 text part", contents)
+		}
+		p0 := contents[1].Parts[0]
+		if p0.Text != "First segment second segment." || !bytes.Equal(p0.ThoughtSignature, sig1Raw) {
+			t.Errorf("replayed part = (text=%q, sig=%q), want (%q, %q)", p0.Text, p0.ThoughtSignature, "First segment second segment.", sig1Raw)
+		}
+	})
+
+	t.Run("hop_1_text_sig_and_hop_2_function_call_sig_both_preserved", func(t *testing.T) {
+		sig1Raw := []byte("hop1-text-sig")
+		sig1B64 := base64.StdEncoding.EncodeToString(sig1Raw)
+		fcSigRaw := []byte("hop2-fc-sig")
+		fcSigB64 := base64.StdEncoding.EncodeToString(fcSigRaw)
+		tok1 := testContToken("fc-hop-1")
+
+		var mu sync.Mutex
+		calls := 0
+		p, closeSrv := newTestServerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			idx := calls
+			calls++
+			mu.Unlock()
+
+			switch idx {
+			case 0:
+				writeSSEChunks(w, map[string]any{
+					"candidates": []any{map[string]any{
+						"content": map[string]any{
+							"role":  "model",
+							"parts": []any{map[string]any{"text": "Checking files...", "thoughtSignature": sig1B64}},
+						},
+						"finishReason":      "CONTINUATION",
+						"continuationToken": tok1,
+					}},
+				})
+			case 1:
+				writeSSEChunks(w, map[string]any{
+					"candidates": []any{map[string]any{
+						"content": map[string]any{
+							"role": "model",
+							"parts": []any{map[string]any{
+								"functionCall":     map[string]any{"id": "fc_1", "name": "bash", "args": map[string]any{"command": "ls"}},
+								"thoughtSignature": fcSigB64,
+							}},
+						},
+						"finishReason": "STOP",
+					}},
+				})
+			default:
+				t.Errorf("unexpected extra hop %d", idx)
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		}, 1048576)
+		defer closeSrv()
+
+		st, err := p.Stream(t.Context(), llm.Request{
+			Messages: []llm.Message{{Role: llm.RoleUser, Content: "inspect repo"}},
+		})
+		if err != nil {
+			t.Fatalf("Stream: %v", err)
+		}
+		defer st.Close()
+		for st.Next() {
+		}
+		if err := st.Err(); err != nil {
+			t.Fatalf("st.Err: %v", err)
+		}
+		if calls != 2 {
+			t.Fatalf("calls = %d, want 2", calls)
+		}
+
+		resp := st.Response()
+		if resp.Content != "Checking files..." {
+			t.Errorf("Content = %q, want %q", resp.Content, "Checking files...")
+		}
+		if got := decodeTextSig(resp.ProviderExtra); got != sig1B64 {
+			t.Errorf("ProviderExtra[%q] = %q, want %q", textSigKey, got, sig1B64)
+		}
+		if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].ID != "fc_1" || resp.ToolCalls[0].Name != "bash" {
+			t.Fatalf("ToolCalls = %+v, want 1 bash call (fc_1)", resp.ToolCalls)
+		}
+		if sigs := decodeSigs(resp.ProviderExtra); len(sigs) != 1 || sigs[0] != fcSigB64 {
+			t.Errorf("ProviderExtra[%q] = %v, want [%q]", sigKey, sigs, fcSigB64)
+		}
+
+		// Pin tool-result replay: text part keeps sig_1 and functionCall keeps fcSig.
+		contents, err := convertMessages([]llm.Message{
+			{Role: llm.RoleUser, Content: "inspect repo"},
+			{Role: llm.RoleAssistant, Content: resp.Content, ToolCalls: resp.ToolCalls, ProviderExtra: resp.ProviderExtra},
+			{Role: llm.RoleToolResult, ToolCallID: "fc_1", Content: "main.go"},
+		})
+		if err != nil {
+			t.Fatalf("convertMessages: %v", err)
+		}
+		if len(contents) != 3 || len(contents[1].Parts) != 2 {
+			t.Fatalf("replayed model turn parts = %+v, want 2 parts (text + functionCall)", contents)
+		}
+		textPart := contents[1].Parts[0]
+		if textPart.Text != "Checking files..." || !bytes.Equal(textPart.ThoughtSignature, sig1Raw) {
+			t.Errorf("text part = (text=%q, sig=%q), want (%q, %q)", textPart.Text, textPart.ThoughtSignature, "Checking files...", sig1Raw)
+		}
+		fcPart := contents[1].Parts[1]
+		if fcPart.FunctionCall == nil || fcPart.FunctionCall.ID != "fc_1" || !bytes.Equal(fcPart.ThoughtSignature, fcSigRaw) {
+			t.Errorf("fc part = (fc=%+v, sig=%q), want (id=fc_1, sig=%q)", fcPart.FunctionCall, fcPart.ThoughtSignature, fcSigRaw)
 		}
 	})
 }

@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"amplio/internal/util"
+	"amplio/internal/voice"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -66,6 +67,10 @@ type Config struct {
 	Loop LoopConfig `toml:"loop"`
 	// Agent holds settings for how agents behave (see AgentConfig).
 	Agent AgentConfig `toml:"agent"`
+	// Voice configures Vertex AI speech-to-text dictation and optional
+	// text-to-speech playback in the web UI. Opt-in: leaving [voice] unset
+	// disables voice features completely.
+	Voice VoiceConfig `toml:"voice"`
 	// AmplioBinPaths are directories appended to $PATH at startup so amplio's
 	// shipped 1p CLI tools (e.g. web_search) resolve by bare name for both our
 	// probes and the agent's bash subprocesses. Omitted → the built-in default;
@@ -192,6 +197,243 @@ type AgentConfig struct {
 	// conclude with its text. On, such a reply gets a note asking for conclude,
 	// and the fifth in a row with no tool call between them fails the session.
 	RequireConclude bool `toml:"require_conclude"`
+}
+
+// VoiceConfig is the [voice] section: Vertex AI speech-to-text dictation for
+// the web UI. Opt-in: omitting [voice] (or setting enabled = false) hides the
+// mic button and disables the voice endpoints.
+type VoiceConfig struct {
+	// Enabled explicitly turns voice dictation on or off. Omitted (nil) turns
+	// voice on automatically when Project is set.
+	Enabled *bool `toml:"enabled"`
+	// Project is the GCP project billed for Vertex AI transcription calls.
+	// When Enabled is true and Project is empty, falls back to $VERTEXAI_PROJECT.
+	Project string `toml:"project"`
+	// Location is the Vertex AI location ("global", "us", "eu", or a region
+	// such as "us-central1"). Empty defaults to DefaultVoiceLocation.
+	Location string `toml:"location"`
+	// Model is the unary generateContent transcription model.
+	// Empty defaults to DefaultVoiceModel.
+	Model string `toml:"model"`
+	// LiveModel is the streaming BidiGenerateContent transcription model.
+	// Empty defaults to DefaultVoiceLiveModel; "none" disables live streaming
+	// and uses unary push-to-talk only.
+	LiveModel string `toml:"live_model"`
+	// Mode selects transcription cleanup: "smart" (default: removes fillers and
+	// resolves spoken self-corrections) or "verbatim".
+	Mode string `toml:"mode"`
+	// Languages is an ordered list of BCP-47 language hints (e.g.
+	// ["cmn-Hans-CN", "en-US"]). Empty lets the model auto-detect.
+	Languages []string `toml:"languages"`
+	// Vocabulary is an optional list of up to 1000 domain terms to bias
+	// recognition toward (passed as customVocabulary).
+	Vocabulary []string `toml:"vocabulary"`
+	// TTS configures optional Vertex AI text-to-speech playback for chat replies.
+	TTS VoiceTTSConfig `toml:"tts"`
+	voiceExtraConfig
+}
+
+// VoiceTTSConfig is the [voice.tts] section: Vertex AI Gemini text-to-speech
+// for listening to assistant responses in the chat UI.
+type VoiceTTSConfig struct {
+	// Enabled turns TTS on or off. Omitted (nil) enables TTS automatically when
+	// Model or Voice is set under [voice.tts].
+	Enabled *bool `toml:"enabled"`
+	// Location overrides [voice].location for TTS calls (default: [voice].location).
+	Location string `toml:"location"`
+	// Model is the Vertex AI Gemini TTS model (default: DefaultVoiceTTSModel).
+	Model string `toml:"model"`
+	// Voice is the prebuilt, library, or designed voice ID (default: DefaultVoiceTTSVoice).
+	Voice string `toml:"voice"`
+	// Style is an optional delivery instruction passed via speechMetadata.style
+	// (never spoken aloud). Omitted uses DefaultVoiceTTSStyle; set to "none" for
+	// an empty style.
+	Style string `toml:"style"`
+	// BriefModel optionally rewrites dense Markdown/tables/code into natural
+	// conversational speech for "brief" playback mode. Empty defaults to
+	// DefaultVoiceTTSBriefModel; "none" disables brief mode.
+	BriefModel string `toml:"brief_model"`
+	// BriefLocation is the Vertex location for BriefModel (default: "global").
+	BriefLocation string `toml:"brief_location"`
+}
+
+// WantsEnabled reports whether [voice.tts] asks for TTS to be turned on
+// (either explicitly via enabled = true, or implicitly via model/voice).
+func (t VoiceTTSConfig) WantsEnabled() bool {
+	if t.Enabled != nil {
+		return *t.Enabled
+	}
+	return strings.TrimSpace(t.Model) != "" || strings.TrimSpace(t.Voice) != ""
+}
+
+// Defaults for [voice] and [voice.tts] (single source of truth in internal/voice).
+const (
+	DefaultVoiceLocation      = voice.DefaultLocation
+	DefaultVoiceModel         = voice.DefaultModel
+	DefaultVoiceLiveModel     = voice.DefaultLiveModel
+	DefaultVoiceMode          = voice.DefaultMode
+	VoiceOptionNone           = "none"
+	MaxVoiceVocabulary        = voice.MaxVocabulary
+	DefaultVoiceTTSModel      = voice.DefaultTTSModel
+	DefaultVoiceTTSVoice      = voice.DefaultTTSVoice
+	DefaultVoiceTTSStyle      = voice.DefaultTTSStyle
+	DefaultVoiceTTSBriefModel = voice.DefaultTTSBriefModel
+	DefaultVoiceTTSBriefLoc   = voice.DefaultTTSBriefLoc
+)
+
+// VoiceTTSDefaults are the resolved [voice.tts] settings.
+type VoiceTTSDefaults struct {
+	Enabled       bool
+	Location      string
+	Model         string
+	Voice         string
+	Style         string
+	BriefModel    string // "" when brief mode is disabled
+	BriefLocation string
+}
+
+// VoiceDefaults are the resolved [voice] settings.
+type VoiceDefaults struct {
+	Enabled    bool
+	Project    string
+	Location   string
+	Model      string
+	LiveModel  string // "" when live streaming is disabled (live_model = "none")
+	Mode       string // "smart" or "verbatim"
+	Languages  []string
+	Vocabulary []string
+	TTS        VoiceTTSDefaults
+	voiceExtraDefaults
+}
+
+// VoiceResolved validates and resolves the [voice] section.
+func (c Config) VoiceResolved() (VoiceDefaults, error) {
+	v := c.Voice
+	if v.Enabled != nil && !*v.Enabled {
+		return VoiceDefaults{}, nil
+	}
+	project := strings.TrimSpace(v.Project)
+	if v.Enabled == nil && project == "" {
+		if v.TTS.WantsEnabled() {
+			return VoiceDefaults{}, fmt.Errorf("[voice.tts] is configured, but [voice] is not enabled (set [voice] project, or enabled = true with $VERTEXAI_PROJECT)")
+		}
+		return VoiceDefaults{}, nil
+	}
+	if project == "" {
+		project = strings.TrimSpace(os.Getenv("VERTEXAI_PROJECT"))
+	}
+	if project == "" {
+		return VoiceDefaults{}, fmt.Errorf("[voice] is enabled but `project` is empty and $VERTEXAI_PROJECT is unset")
+	}
+
+	location := strings.TrimSpace(v.Location)
+	if location == "" {
+		location = DefaultVoiceLocation
+	}
+	model := strings.TrimSpace(v.Model)
+	if model == "" {
+		model = DefaultVoiceModel
+	}
+	liveModel := strings.TrimSpace(v.LiveModel)
+	switch {
+	case liveModel == "":
+		liveModel = DefaultVoiceLiveModel
+	case strings.EqualFold(liveModel, VoiceOptionNone):
+		liveModel = ""
+	}
+	mode := strings.ToLower(strings.TrimSpace(v.Mode))
+	if mode == "" {
+		mode = DefaultVoiceMode
+	}
+	if mode != "smart" && mode != "verbatim" {
+		return VoiceDefaults{}, fmt.Errorf("[voice] mode = %q: want \"smart\" or \"verbatim\"", v.Mode)
+	}
+
+	langs := trimNonEmpty(v.Languages)
+	vocab := trimNonEmpty(v.Vocabulary)
+	if len(vocab) > MaxVoiceVocabulary {
+		return VoiceDefaults{}, fmt.Errorf("[voice] vocabulary has %d entries (max %d)", len(vocab), MaxVoiceVocabulary)
+	}
+
+	var tts VoiceTTSDefaults
+	t := v.TTS
+	if t.WantsEnabled() {
+		ttsLoc := strings.TrimSpace(t.Location)
+		if ttsLoc == "" {
+			ttsLoc = location
+		}
+		ttsModel := strings.TrimSpace(t.Model)
+		if ttsModel == "" {
+			ttsModel = DefaultVoiceTTSModel
+		}
+		ttsVoice := strings.TrimSpace(t.Voice)
+		if ttsVoice == "" {
+			ttsVoice = DefaultVoiceTTSVoice
+		}
+		ttsStyle := strings.TrimSpace(t.Style)
+		switch {
+		case ttsStyle == "":
+			ttsStyle = DefaultVoiceTTSStyle
+		case strings.EqualFold(ttsStyle, VoiceOptionNone):
+			ttsStyle = ""
+		}
+		briefModel := strings.TrimSpace(t.BriefModel)
+		switch {
+		case briefModel == "":
+			briefModel = DefaultVoiceTTSBriefModel
+		case strings.EqualFold(briefModel, VoiceOptionNone):
+			briefModel = ""
+		}
+		briefLoc := strings.TrimSpace(t.BriefLocation)
+		if briefLoc == "" {
+			briefLoc = DefaultVoiceTTSBriefLoc
+		}
+		tts = VoiceTTSDefaults{
+			Enabled:       true,
+			Location:      ttsLoc,
+			Model:         ttsModel,
+			Voice:         ttsVoice,
+			Style:         ttsStyle,
+			BriefModel:    briefModel,
+			BriefLocation: briefLoc,
+		}
+	}
+
+	return VoiceDefaults{
+		Enabled:            true,
+		Project:            project,
+		Location:           location,
+		Model:              model,
+		LiveModel:          liveModel,
+		Mode:               mode,
+		Languages:          langs,
+		Vocabulary:         vocab,
+		TTS:                tts,
+		voiceExtraDefaults: v.resolveExtras(),
+	}, nil
+}
+
+func trimNonEmpty(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // VerifyConfig is the [verify] section: the defaults a request to verify an
@@ -427,6 +669,9 @@ func Resolve(dataDir string, o Overrides) (Config, error) {
 		return Config{}, fmt.Errorf("[verify] max_rounds = %d: want 0 (unbounded) or more", *r)
 	}
 	if _, _, err := cfg.LoopExpiry(); err != nil {
+		return Config{}, err
+	}
+	if _, err := cfg.VoiceResolved(); err != nil {
 		return Config{}, err
 	}
 	// Fail fast rather than falling back to a system tier: the rewrite is shown

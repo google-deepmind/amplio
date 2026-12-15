@@ -73,6 +73,32 @@ export function artifactFileUrl(runId: string, path: string): string {
   return `/api/runs/${runId}/artifacts/file/${segs.join('/')}`;
 }
 
+// Same-origin WebSocket URL for live Vertex AI speech-to-text streaming.
+export function voiceLiveUrl(): string {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}/api/voice/live`;
+}
+
+async function transcribeVoice(
+  audio: Blob,
+  opts: { nonSilent?: boolean; signal?: AbortSignal } = {},
+): Promise<{ text: string }> {
+  const path = opts.nonSilent ? "/voice/transcribe?non_silent=1" : "/voice/transcribe";
+  try {
+    const { value } = await reqOnce<{ text: string }>(
+      path,
+      { method: "POST", body: audio, signal: opts.signal },
+      { "Content-Type": audio.type || "audio/wav" },
+    );
+    return value;
+  } catch (e) {
+    if ((e as { unreachable?: boolean })?.unreachable) {
+      serverHealth.markDown();
+    }
+    throw e;
+  }
+}
+
 // Transient conditions worth retrying on an idempotent read: a fetch that threw
 // (no HTTP response reached us), or a gateway/proxy status. These are infra/
 // network blips (e.g. an UberProxy AuthController timeout) rather than an app
@@ -111,9 +137,11 @@ async function reqOnce<T>(
   try {
     res = await fetch("/api" + path, { ...opts, headers });
   } catch (e) {
-    // An abort the caller asked for (its timeout, say) is not a network failure:
-    // it says nothing about the server's health and is not worth a retry.
-    if (opts.signal?.aborted) throw e;
+    // An intentional caller abort (e.g. timeout or cancelled voice upload) is
+    // not a server outage — propagate without touching serverHealth.
+    if (opts.signal?.aborted || (e as { name?: string })?.name === "AbortError") {
+      throw e;
+    }
     // fetch only throws on network / abort failures — no response reached us.
     // Use the SOFT signal (reconnecting, 3s grace) not markDown: a blip that a
     // retry heals within the grace window never shows the global banner. req()
@@ -502,4 +530,7 @@ export const api = {
   // browser's filename search).
   listArtifactsAll: (id: string) =>
     req<ArtifactAllListing>(`/runs/${id}/artifacts/all`),
+  // Unary voice transcription (POST /api/voice/transcribe); also used as the
+  // automatic fallback when live WebSocket streaming is unavailable or drops.
+  transcribeVoice,
 };

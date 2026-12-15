@@ -16,8 +16,14 @@
 
 package main
 
-import "amplio/internal/eventstream"
+import (
+	"amplio/internal/config"
+	"amplio/internal/eventstream"
+	"amplio/internal/voice"
+)
 
 // setupCorpExtras is the stub for the OSS build. The internal build replaces
 // it (see serve_extras_internal.go) with additional wiring.
 func setupCorpExtras(*eventstream.BusBroadcaster) {}
+
+func applyVoiceExtras(*voice.Config, config.VoiceDefaults) {}

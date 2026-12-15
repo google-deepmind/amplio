@@ -32,10 +32,26 @@ type settingsDTO struct {
 	Verify verifySettings `json:"verify"`
 	// Loop is what the loop form fills in (see loopSettings).
 	Loop loopSettings `json:"loop"`
+	// Voice reports whether server-backed voice dictation is configured (never
+	// exposes GCP project/billing details on this open read endpoint).
+	Voice voiceSettings `json:"voice"`
 	// Now is the server's clock: a loop form builds "send now" from it, since
 	// the browser's clock may be off by more than the scheduler's minute of
 	// grace.
 	Now time.Time `json:"now"`
+}
+
+type voiceTTSSettings struct {
+	Enabled bool   `json:"enabled"`
+	Brief   bool   `json:"brief,omitempty"`
+	Voice   string `json:"voice,omitempty"`
+}
+
+type voiceSettings struct {
+	Enabled bool              `json:"enabled"`
+	Live    bool              `json:"live,omitempty"`
+	Mode    string            `json:"mode,omitempty"`
+	TTS     *voiceTTSSettings `json:"tts,omitempty"`
 }
 
 type verifySettings struct {
@@ -45,6 +61,21 @@ type verifySettings struct {
 
 func (s *Server) handleSettings(w http.ResponseWriter, _ *http.Request) {
 	d := s.mgr.VerifyDefaults()
+	var vs voiceSettings
+	if s.voice != nil {
+		vs = voiceSettings{
+			Enabled: true,
+			Live:    s.voice.LiveEnabled(),
+			Mode:    s.voice.Mode(),
+		}
+		if s.voice.TTSEnabled() {
+			vs.TTS = &voiceTTSSettings{
+				Enabled: true,
+				Brief:   s.voice.TTSBriefEnabled(),
+				Voice:   s.voice.TTSVoice(),
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, settingsDTO{Timezone: util.LocalZoneName(),
-		Verify: verifySettings{MaxRounds: d.MaxRounds, Model: d.Model}, Loop: s.loopSettings(), Now: time.Now()})
+		Verify: verifySettings{MaxRounds: d.MaxRounds, Model: d.Model}, Loop: s.loopSettings(), Voice: vs, Now: time.Now()})
 }

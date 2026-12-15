@@ -575,3 +575,135 @@ func TestLoad_AgentRequireConclude(t *testing.T) {
 		t.Errorf("[agent] require_conclude = true: RequireConclude = %v, %v", cfg.Agent.RequireConclude, err)
 	}
 }
+
+func TestVoiceResolved(t *testing.T) {
+	clearLayerEnv(t)
+	t.Setenv("VERTEXAI_PROJECT", "")
+
+	// Omitted [voice] → disabled, no error.
+	v, err := (Config{}).VoiceResolved()
+	if err != nil || v.Enabled {
+		t.Fatalf("empty config: got (%+v, %v), want disabled", v, err)
+	}
+
+	// Project alone auto-enables with sensible defaults.
+	dir := t.TempDir()
+	tomlBody := `
+[voice]
+project = "demo-proj"
+languages = ["cmn-Hans-CN", "en-US", "en-US", " "]
+vocabulary = ["Amplio", "WebSocket", "Amplio"]
+`
+	if err := os.WriteFile(ConfigPath(dir), []byte(tomlBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Resolve(dir, Overrides{SystemLLMHQ: "x:hq", SystemLLMFast: "x:fast"})
+	if err != nil {
+		t.Fatalf("Resolve valid [voice]: %v", err)
+	}
+	v, err = cfg.VoiceResolved()
+	if err != nil {
+		t.Fatalf("VoiceResolved: %v", err)
+	}
+	if !v.Enabled || v.Project != "demo-proj" || v.Location != DefaultVoiceLocation ||
+		v.Model != DefaultVoiceModel || v.LiveModel != DefaultVoiceLiveModel ||
+		v.Mode != DefaultVoiceMode {
+		t.Errorf("unexpected defaults: %+v", v)
+	}
+	if len(v.Languages) != 2 || v.Languages[0] != "cmn-Hans-CN" || v.Languages[1] != "en-US" {
+		t.Errorf("languages = %v, want [cmn-Hans-CN en-US]", v.Languages)
+	}
+	if len(v.Vocabulary) != 2 || v.Vocabulary[0] != "Amplio" || v.Vocabulary[1] != "WebSocket" {
+		t.Errorf("vocabulary = %v, want [Amplio WebSocket]", v.Vocabulary)
+	}
+
+	// enabled = false disables even when project is set.
+	f := false
+	v, err = (Config{Voice: VoiceConfig{Enabled: &f, Project: "demo-proj"}}).VoiceResolved()
+	if err != nil || v.Enabled {
+		t.Errorf("enabled=false: got (%+v, %v), want disabled", v, err)
+	}
+
+	// live_model = "none" turns off live streaming while keeping unary.
+	v, err = (Config{Voice: VoiceConfig{Project: "demo-proj", LiveModel: "none", Mode: "VERBATIM"}}).VoiceResolved()
+	if err != nil || v.LiveModel != "" || v.Mode != "verbatim" {
+		t.Errorf("live_model=none: got (%+v, %v)", v, err)
+	}
+
+	// enabled = true without project falls back to VERTEXAI_PROJECT, else errors.
+	tr := true
+	if _, err := (Config{Voice: VoiceConfig{Enabled: &tr}}).VoiceResolved(); err == nil {
+		t.Error("enabled=true with no project should fail")
+	}
+	t.Setenv("VERTEXAI_PROJECT", "env-proj")
+	v, err = (Config{Voice: VoiceConfig{Enabled: &tr}}).VoiceResolved()
+	if err != nil || !v.Enabled || v.Project != "env-proj" {
+		t.Errorf("env fallback: got (%+v, %v)", v, err)
+	}
+
+	// Bad mode fails fast in Resolve.
+	dirBad := t.TempDir()
+	if err := os.WriteFile(ConfigPath(dirBad), []byte("[voice]\nproject = \"p\"\nmode = \"fancy\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resolve(dirBad, Overrides{SystemLLMHQ: "x:hq", SystemLLMFast: "x:fast"}); err == nil || !strings.Contains(err.Error(), "[voice] mode") {
+		t.Errorf("bad [voice] mode: got %v", err)
+	}
+
+	// [voice.tts] defaults and explicit overrides.
+	v, err = (Config{Voice: VoiceConfig{
+		Project: "demo-proj",
+		TTS:     VoiceTTSConfig{Enabled: &tr},
+	}}).VoiceResolved()
+	if err != nil {
+		t.Fatalf("VoiceResolved with TTS: %v", err)
+	}
+	if !v.TTS.Enabled || v.TTS.Location != DefaultVoiceLocation ||
+		v.TTS.Model != DefaultVoiceTTSModel || v.TTS.Voice != DefaultVoiceTTSVoice ||
+		v.TTS.Style != DefaultVoiceTTSStyle || v.TTS.BriefModel != DefaultVoiceTTSBriefModel ||
+		v.TTS.BriefLocation != DefaultVoiceTTSBriefLoc {
+		t.Errorf("unexpected TTS defaults: %+v", v.TTS)
+	}
+
+	// Setting model or voice implicitly enables TTS; "none" disables style & brief.
+	v, err = (Config{Voice: VoiceConfig{
+		Project: "demo-proj",
+		TTS:     VoiceTTSConfig{Voice: "zh-cn-concierge-1", Style: "none", BriefModel: "none"},
+	}}).VoiceResolved()
+	if err != nil || !v.TTS.Enabled || v.TTS.Voice != "zh-cn-concierge-1" || v.TTS.Style != "" || v.TTS.BriefModel != "" {
+		t.Errorf("TTS overrides: got (%+v, %v)", v.TTS, err)
+	}
+
+	// [voice.tts] enabled = false disables even if voice is set.
+	v, err = (Config{Voice: VoiceConfig{
+		Project: "demo-proj",
+		TTS:     VoiceTTSConfig{Enabled: &f, Voice: "Sulafat"},
+	}}).VoiceResolved()
+	if err != nil || v.TTS.Enabled {
+		t.Errorf("TTS enabled=false: got (%+v, %v)", v.TTS, err)
+	}
+
+	// [voice.tts] configured without [voice] fails fast rather than being silently ignored.
+	for _, tc := range []struct {
+		name string
+		tts  VoiceTTSConfig
+	}{
+		{"explicit enabled", VoiceTTSConfig{Enabled: &tr}},
+		{"implicit voice", VoiceTTSConfig{Voice: "Sulafat"}},
+		{"implicit model", VoiceTTSConfig{Model: DefaultVoiceTTSModel}},
+	} {
+		if _, err := (Config{Voice: VoiceConfig{TTS: tc.tts}}).VoiceResolved(); err == nil || !strings.Contains(err.Error(), "[voice.tts]") {
+			t.Errorf("%s without [voice]: got err=%v, want [voice.tts] error", tc.name, err)
+		}
+	}
+
+	// Explicitly disabling [voice] turns off everything without erroring on leftover [voice.tts].
+	v, err = (Config{Voice: VoiceConfig{
+		Enabled: &f,
+		Project: "demo-proj",
+		TTS:     VoiceTTSConfig{Enabled: &tr},
+	}}).VoiceResolved()
+	if err != nil || v.Enabled || v.TTS.Enabled {
+		t.Errorf("voice enabled=false with tts enabled=true: got (%+v, %v), want disabled", v, err)
+	}
+}

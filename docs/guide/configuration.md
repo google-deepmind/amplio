@@ -45,6 +45,7 @@ below). Other useful configs:
 | `[verify] max_rounds` | `3` | rejections before a verified agent concludes anyway, marked not verified; `0` = unbounded |
 | `[loop] expiry` | `7d` | how long a new [loop](runs.md#loops) runs when you don't say: a duration (`36h`, `14d`) or `never` |
 | `[agent] require_conclude` | `false` | only the `conclude` tool finishes an autonomous agent: a reply without tool calls gets a note asking for `conclude`, and the fifth such reply in a row, with no tool call between them, fails the session as crashed (the fourth note warns). Off, a reply finishes it ([sessions](runs.md#sessions-sub-agents-and-status)) |
+| `[voice]` | off | Vertex AI speech-to-text dictation in the web composers (`project`, `location`, `model`, `live_model`, `mode`, `languages`, `vocabulary`). Defaults to live streaming over WebSocket (`gemini-transcribe-live-1` in `us`) with automatic fallback to unary transcription (`gemini-transcribe-1`). When `[voice]` is enabled, add `[voice.tts]` (`enabled`, `location`, `model`, `voice`, `style`, `brief_model`, `brief_location`) to enable streaming per-response text-to-speech playback (`gemini-3.8-flash-tts`) in chat |
 
 Spec syntax for LLM models is in [models](models.md). Example skills, such as one that coordinates
 many runs through a shared to-do list, are in `examples/skills`.

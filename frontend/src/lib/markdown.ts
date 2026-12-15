@@ -19,6 +19,12 @@ import DOMPurify from 'dompurify';
 import { artifactRawUrl } from '#lib/api.ts';
 import { isPdfPath } from '#lib/pdf.ts';
 import { linkifyShortlinks } from '#lib/internal/index.ts';
+import {
+	createMathExtension,
+	createMathSlots,
+	MATH_SLOT_ATTR,
+	type MathSlotSession,
+} from '#lib/math.ts';
 import { markedHighlight } from 'marked-highlight';
 import hljs from 'highlight.js/lib/core';
 import bash from 'highlight.js/lib/languages/bash';
@@ -103,11 +109,27 @@ marked.use({
 	},
 });
 
-// Allow the artifact-pill markup (a <span> carrying data-artifact-path) through
-// DOMPurify. The default allowlist keeps span+class but strips data-* attrs, so
-// we opt that one attribute in. (We linkify AFTER sanitizing, so this only
-// matters if a raw source ever contained the attribute — belt-and-suspenders.)
-const PURIFY_OPTS = { ADD_ATTR: ['data-artifact-path'] };
+// LaTeX math ($$...$$, $...$, \[...\], \(...\), \begin{align}...\end{align}):
+// Tokenized inside `marked` BEFORE CommonMark emphasis/backslash-escape rules
+// so subscripts (`_{\pi_S}`) aren't turned into <em> and spacing commands
+// (`\;`, `\,`, `\|`) aren't stripped. Rather than emitting raw KaTeX HTML
+// before DOMPurify (which would either strip KaTeX's MathML/SVG/styles or force
+// loosening DOMPurify for untrusted input), we emit an empty placeholder carry-
+// ing a per-call random nonce, run DOMPurify + URL/shortlink/artifact passes on
+// the sanitized HTML (so shortlinks inside math are never linkified),
+// and finally substitute each verified slot with KaTeX output (`trust: false`).
+let activeMath: MathSlotSession | null = null;
+
+marked.use(
+	createMathExtension((tex, displayMode, block) => activeMath!.emit(tex, displayMode, block)),
+);
+
+// Allow the artifact-pill markup (data-artifact-path) and our per-call math
+// placeholder (data-math-slot) through DOMPurify. The default allowlist keeps
+// span/div+class but strips data-* attrs, so we opt only those two in. Any
+// untrusted `data-math-slot` in raw input cannot match our per-call nonce and
+// stays an inert empty element.
+export const PURIFY_OPTS = { ADD_ATTR: ['data-artifact-path', MATH_SLOT_ATTR] };
 
 // Links to other sites open in a new tab: following one in place leaves the app,
 // which on a phone (no tabs in view, no hover preview) loses the run you were
@@ -284,7 +306,14 @@ export function renderMarkdown(
 	} = {},
 ): string {
 	if (!src) return '';
-	const html = marked.parse(src, { async: false, breaks: opts.breaks ?? true }) as string;
+	const math = createMathSlots();
+	activeMath = math;
+	let html: string;
+	try {
+		html = marked.parse(src, { async: false, breaks: opts.breaks ?? true }) as string;
+	} finally {
+		activeMath = null;
+	}
 	let clean = DOMPurify.sanitize(html, PURIFY_OPTS);
 	if (opts.resolveArtifacts) {
 		clean = rewriteRelativeUrls(clean, opts.resolveArtifacts.runId, opts.resolveArtifacts.baseDir);
@@ -292,7 +321,10 @@ export function renderMarkdown(
 	if (!opts.noShortlinks) {
 		clean = linkifyShortlinks(clean);
 	}
-	return opts.linkifyArtifacts ? linkifyArtifactPaths(clean) : clean;
+	if (opts.linkifyArtifacts) {
+		clean = linkifyArtifactPaths(clean);
+	}
+	return math.substitute(clean);
 }
 
 // Map a filename to a registered hljs language for the artifact source-file

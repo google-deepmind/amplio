@@ -598,6 +598,13 @@ export interface ServerSettings {
   verify?: { max_rounds: number; model: string }; // model "" = the agent's own
   // [loop] defaults: expiry is a Go duration ("168h") or "never".
   loop?: { expiry: string; min_interval_seconds: number };
+  // [voice] capability flags (server-backed Vertex AI speech-to-text & TTS).
+  voice?: {
+    enabled: boolean;
+    live?: boolean;
+    mode?: string;
+    tts?: { enabled: boolean; brief?: boolean; voice?: string };
+  };
   now?: string; // the server's clock (RFC 3339), for a loop's "send now"
 }
 

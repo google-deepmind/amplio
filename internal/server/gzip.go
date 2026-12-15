@@ -183,12 +183,13 @@ func addVaryAcceptEncoding(h http.Header) {
 }
 
 func skipGzipRoute(r *http.Request) bool {
-	if r.Header.Get("Range") != "" {
+	if r.Header.Get("Range") != "" || r.Header.Get("Upgrade") != "" {
 		return true
 	}
 	// Never wrap SSE streams (flushing + per-write deadlines need raw writer)
 	// or raw binary / Range-served artifact & blob endpoints.
 	if strings.HasSuffix(r.URL.Path, "/stream") ||
+		strings.HasSuffix(r.URL.Path, "/voice/speak") ||
 		strings.Contains(r.URL.Path, "/blobs/") ||
 		strings.HasSuffix(r.URL.Path, "/artifacts/raw") ||
 		strings.Contains(r.URL.Path, "/artifacts/file/") ||

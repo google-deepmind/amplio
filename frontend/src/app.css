@@ -242,6 +242,12 @@ textarea {
 	   wrap can take effect. Fenced `pre` blocks keep horizontal scroll (own rule). */
 	overflow-wrap: anywhere;
 	min-width: 0;
+	/* Scope KaTeX auto-numbered equations per message/markdown surface and clip
+	   painted descendants (e.g. `\smash{\raisebox{...}}`) to the message body so
+	   untrusted LaTeX cannot paint over surrounding UI. Copy buttons sit outside
+	   `.md` and are unaffected. */
+	counter-reset: katexEqnNo mmlEqnNo;
+	contain: paint;
 }
 .md p {
 	margin: 0.7rem 0;
@@ -411,6 +417,74 @@ textarea {
 	width: auto;
 	margin: 0 0.4rem 0 0;
 	vertical-align: middle;
+}
+
+/* LaTeX math (KaTeX) inside rendered markdown (.md) and operator bubbles
+   (.content). Tuned for optical balance against 14px system-ui on Ayu Dark:
+   - Shield KaTeX's internal layout spans from `.md` / `.content`'s inherited
+     `overflow-wrap: anywhere` and `white-space: pre-wrap`.
+   - Center display equations and let wide formulas scroll horizontally cleanly
+     without left-edge clipping (inline-block + min-width:100% keeps equations
+     centered and \tag{} labels flush-right when they fit, while expanding to
+     full content width when scrolling on narrow panes or phones). */
+.katex {
+	font-size: 1.08em;
+	overflow-wrap: normal;
+	word-break: normal;
+}
+.katex-display {
+	display: block;
+	margin: 0.75rem 0;
+	padding: 0.2rem 0;
+	overflow-x: auto;
+	overflow-y: hidden;
+	max-width: 100%;
+	white-space: normal;
+	overflow-wrap: normal;
+	word-break: normal;
+	text-align: center;
+}
+.katex-display > .katex {
+	display: inline-block;
+	min-width: 100%;
+	font-size: 1.12em;
+	padding: 0 0.25rem;
+	text-align: center;
+}
+/* Reserve symmetric room for right-aligned equation numbers (\tag{...}) so
+   short tagged equations stay centered and overflowing ones never collide with
+   their tag on narrow viewports. */
+.katex-display > .katex > .katex-html:has(> .katex-tag) {
+	padding-inline: 2.8em;
+}
+/* Override `.md :first-child { margin-top: 0 }` only when a display equation
+   is genuinely the top-most block of `.md` (not a mid-line `$$...$$` that
+   happens to be the first element child after leading text inside a `<p>`). */
+.md .katex-display {
+	margin: 0.75rem 0;
+}
+.md > .katex-display:first-child {
+	margin-top: 0;
+}
+.md > .katex-display:last-child {
+	margin-bottom: 0;
+}
+/* Inside operator bubbles (`.bubble .content`), keep display equations compact,
+   scope equation counters per bubble, and clip painted overflow (block display
+   is required for `contain: paint` to take effect on the `<span>`; `.bubble-copy`
+   is a sibling outside `.content`). */
+.bubble .content {
+	display: block;
+	counter-reset: katexEqnNo mmlEqnNo;
+	contain: paint;
+}
+.bubble .content .katex-display {
+	margin: 0.45rem 0;
+}
+.math-error {
+	font-family: var(--mono);
+	font-size: 0.88em;
+	color: var(--err);
 }
 
 /* Syntax highlighting for language-tagged code fences AND the artifact source

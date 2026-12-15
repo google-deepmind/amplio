@@ -1022,16 +1022,19 @@
 		align-items: center;
 		gap: 0.4rem;
 		flex-shrink: 0;
+		height: 2rem;
 		white-space: nowrap;
 		background: none;
 		border-color: transparent;
 		border-radius: var(--radius-pill);
 		color: var(--text-dim);
-		padding: 0.3rem 0.6rem;
+		padding: 0 0.65rem;
 		font-size: var(--fs-sm);
+		transition: color 0.12s ease, background-color 0.12s ease;
 	}
 	.gen-btn:hover:not(:disabled) {
 		color: var(--text);
+		background: var(--bg-elev2);
 	}
 	.report .ver {
 		margin: 0.4rem 0 0.7rem;

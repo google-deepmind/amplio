@@ -41,6 +41,7 @@ import (
 	"amplio/internal/server"
 	"amplio/internal/sysstat"
 	"amplio/internal/verify"
+	"amplio/internal/voice"
 
 	"github.com/spf13/cobra"
 )
@@ -305,6 +306,47 @@ func executeServe(cfg config.Config, listenOverride, lendOverride string) error 
 	srv.SetSecureCookie(useTLS)
 	srv.SetLLMTester(testLLM)
 	srv.SetFollowupSuggester(makeFollowupSuggester(store, sysEnv.systemHQ))
+	if vc, err := cfg.VoiceResolved(); err != nil {
+		return err
+	} else if vc.Enabled {
+		voiceCfg := voice.Config{
+			Project:    vc.Project,
+			Location:   vc.Location,
+			Model:      vc.Model,
+			LiveModel:  vc.LiveModel,
+			Mode:       vc.Mode,
+			Languages:  vc.Languages,
+			Vocabulary: vc.Vocabulary,
+			TTS: voice.TTSConfig{
+				Enabled:       vc.TTS.Enabled,
+				Location:      vc.TTS.Location,
+				Model:         vc.TTS.Model,
+				Voice:         vc.TTS.Voice,
+				Style:         vc.TTS.Style,
+				BriefModel:    vc.TTS.BriefModel,
+				BriefLocation: vc.TTS.BriefLocation,
+			},
+		}
+		applyVoiceExtras(&voiceCfg, vc)
+		voiceClient, err := voice.NewClient(voiceCfg)
+		if err != nil {
+			slog.Warn("voice dictation disabled: failed to initialize Vertex client", "error", err)
+		} else {
+			srv.SetVoice(voiceClient)
+			slog.Info("voice enabled",
+				"project", vc.Project,
+				"location", vc.Location,
+				"model", vc.Model,
+				"live_model", vc.LiveModel,
+				"mode", vc.Mode,
+				"tts_enabled", vc.TTS.Enabled,
+				"tts_model", vc.TTS.Model,
+				"tts_voice", vc.TTS.Voice,
+			)
+		}
+	} else if cfg.Voice.TTS.WantsEnabled() {
+		slog.Warn("[voice.tts] is ignored while [voice] enabled = false")
+	}
 	expiry, never, _ := cfg.LoopExpiry() // validated by config.Resolve
 	srv.SetLoops(loops, server.LoopDefaults{Expiry: expiry, Never: never})
 	if lendAddr := addrFrom(lendOverride, os.Getenv(config.EnvLendLLM), cfg.LendLLM); lendAddr != "" {

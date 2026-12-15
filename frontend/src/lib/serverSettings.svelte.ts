@@ -49,6 +49,17 @@ class ServerSettings {
   // [verify] and [loop] defaults; the built-in ones until the server answers.
   verify = $state<NonNullable<Settings["verify"]>>({ max_rounds: 3, model: "" });
   loop = $state<NonNullable<Settings["loop"]>>({ expiry: "168h", min_interval_seconds: 60 });
+  voice = $state<{
+    enabled: boolean;
+    live: boolean;
+    mode: string;
+    tts: { enabled: boolean; brief: boolean; voice: string };
+  }>({
+    enabled: false,
+    live: false,
+    mode: "smart",
+    tts: { enabled: false, brief: false, voice: "Sulafat" },
+  });
   // The server's clock minus the browser's, from the settings' `now` (half the
   // round trip in), so a loop's "send now" is the server's now.
   #offset = 0;
@@ -59,6 +70,18 @@ class ServerSettings {
       this.timezone = s.timezone || null;
       if (s.verify) this.verify = s.verify;
       if (s.loop) this.loop = s.loop;
+      if (s.voice) {
+        this.voice = {
+          enabled: !!s.voice.enabled,
+          live: !!s.voice.live,
+          mode: s.voice.mode || "smart",
+          tts: {
+            enabled: !!s.voice.tts?.enabled,
+            brief: !!s.voice.tts?.brief,
+            voice: s.voice.tts?.voice || "Sulafat",
+          },
+        };
+      }
       this.loaded = true;
     });
   });

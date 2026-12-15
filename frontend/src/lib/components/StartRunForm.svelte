@@ -15,16 +15,19 @@
 -->
 
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { api } from '#lib/api.ts';
+	import { auth } from '#lib/auth.svelte.ts';
 	import { goto } from '$app/navigation';
 	import { peekRunPrefill, takeRunPrefill } from '#lib/runPrefill.svelte.ts';
 	import { viewport } from '#lib/viewport.svelte.ts';
 	import { closeOnBack } from '#lib/pickerSheet.svelte.ts';
+	import { insertTranscript } from '#lib/voiceText.ts';
 	import ModelSelect from './ModelSelect.svelte';
 	import BriefingSelect from './BriefingSelect.svelte';
 	import WorkspaceField from './WorkspaceField.svelte';
 	import ComposerOptions from './ComposerOptions.svelte';
+	import VoiceButton from './VoiceButton.svelte';
 	import { ComposerState } from '#lib/composer.svelte.ts';
 	import { addRootLoop } from '#lib/composerSend.ts';
 	import { verifyRequest, type VerifyFields } from '#lib/composerOptions.ts';
@@ -35,7 +38,8 @@
 		KeyReturnIcon,
 		CpuIcon,
 		ChatCircleTextIcon,
-		CircleNotchIcon
+		CircleNotchIcon,
+		MicrophoneIcon
 	} from 'phosphor-svelte';
 
 	let mode = $state<'autonomous' | 'interactive'>('autonomous');
@@ -78,6 +82,11 @@
 	let dirty = $state(false);
 	let taEl = $state<HTMLTextAreaElement>();
 	let formEl = $state<HTMLFormElement>();
+	let voiceBtn = $state<VoiceButton>();
+	let voiceActive = $state(false);
+	let voiceInterim = $state('');
+	let voiceError = $state('');
+	let voiceAnchor: { start: number; end: number } | null = null;
 	let isMac = $state(false);
 	onMount(() => {
 		isMac = /Mac|iP(hone|ad|od)/.test(navigator.userAgent);
@@ -102,6 +111,7 @@
 		taEl?.focus();
 	});
 
+	const voiceVisible = $derived(serverSettings.voice.enabled && auth.authed);
 	const interactive = $derived(mode === 'interactive');
 	// Resting state is a single-line bar; expands while focused or once edited
 	// (dirty, an option chosen or its form open), so blurring a partially-filled
@@ -110,7 +120,7 @@
 	// folds it back to the resting bar and keeps the draft.
 	let folded = $state(false);
 	const composing = $derived(
-		dirty || text.trim().length > 0 || !!options.open || !!options.verify || !!options.loop || !!unlooped
+		dirty || voiceActive || text.trim().length > 0 || !!options.open || !!options.verify || !!options.loop || !!unlooped
 	);
 	const expanded = $derived(!folded && (focused || composing));
 
@@ -121,13 +131,78 @@
 	);
 
 	function onFormClick(e: MouseEvent) {
+		if (!expanded) {
+			// Clicking anywhere on the resting bar (including its outer padding)
+			// expands the composer and focuses the task box; controls keep theirs.
+			const t = e.target as Element | null;
+			if (!t || t.closest('button, a, input, select, textarea, label')) return;
+			focused = true;
+			folded = false;
+			taEl?.focus();
+			return;
+		}
 		if (!viewport.isPhone || e.target !== formEl) return;
 		if (e.clientY < formEl.getBoundingClientRect().top) fold();
 	}
 	function onFormKey(e: KeyboardEvent) {
-		if (e.key === 'Escape' && viewport.isPhone && !e.defaultPrevented) fold();
+		if (e.key === 'Escape' && viewport.isPhone && !e.defaultPrevented && !voiceActive) fold();
+	}
+
+	// Grow the expanded task textarea smoothly with content (no manual resize handle).
+	$effect(() => {
+		void text;
+		const isExp = expanded;
+		void tick().then(() => {
+			if (!taEl) return;
+			if (!isExp) {
+				taEl.style.height = '';
+				return;
+			}
+			taEl.style.height = 'auto';
+			taEl.style.height = `${taEl.scrollHeight}px`;
+		});
+	});
+
+	function startVoiceFromCollapsed(e: MouseEvent) {
+		e.stopPropagation();
+		focused = true;
+		folded = false;
+		void tick().then(() => {
+			voiceBtn?.start();
+		});
+	}
+
+	function onVoiceStart() {
+		if (taEl && document.activeElement === taEl) {
+			voiceAnchor = { start: taEl.selectionStart ?? text.length, end: taEl.selectionEnd ?? text.length };
+		} else {
+			voiceAnchor = { start: text.length, end: text.length };
+		}
+	}
+
+	function onVoiceTranscript(spoken: string) {
+		const selStart =
+			taEl && document.activeElement === taEl
+				? (taEl.selectionStart ?? text.length)
+				: (voiceAnchor?.start ?? text.length);
+		const selEnd =
+			taEl && document.activeElement === taEl
+				? (taEl.selectionEnd ?? selStart)
+				: (voiceAnchor?.end ?? selStart);
+		voiceAnchor = null;
+		const { text: next, caret } = insertTranscript(text, selStart, selEnd, spoken);
+		text = next;
+		dirty = true;
+		void tick().then(() => {
+			if (!taEl) return;
+			taEl.focus();
+			taEl.setSelectionRange(caret, caret);
+		});
 	}
 	function fold() {
+		voiceBtn?.cancel();
+		voiceActive = false;
+		voiceInterim = '';
 		folded = true;
 		focused = false;
 		(document.activeElement as HTMLElement | null)?.blur();
@@ -174,12 +249,16 @@
 	// A leading /verify or /loop opens that option's form, as in a composer
 	// card (MessageBox), and is removed from the task.
 	function onTaskInput() {
+		voiceBtn?.clearError();
+		voiceError = '';
 		const rest = options.slash(text);
 		if (typeof rest === 'string') text = rest;
 	}
 
 	async function submit(e: Event) {
 		e.preventDefault();
+		voiceBtn?.clearError();
+		voiceError = '';
 		// A shortcut opens its form rather than starting; a refused one (the hint
 		// says why) doesn't start either.
 		const rest = options.slash(text, true);
@@ -189,7 +268,7 @@
 		}
 		if (rest === false) return;
 		// requestSubmit (Cmd/Ctrl+Enter) fires even while Start is disabled.
-		if (busy || unlooped || !text.trim() || options.formOpen()) return;
+		if (busy || voiceActive || unlooped || !text.trim() || options.formOpen()) return;
 		error = '';
 		try {
 			// Stage 1 (slow path only): pre-create the workspace when the spec
@@ -267,6 +346,10 @@
 	}
 
 	function resetAndGo(path: string) {
+		voiceBtn?.cancel();
+		voiceActive = false;
+		voiceInterim = '';
+		voiceError = '';
 		text = '';
 		title = '';
 		unlooped = null;
@@ -277,13 +360,14 @@
 	}
 </script>
 
-<!-- The click/keydown handlers only fold the phone sheet (scrim tap, Escape);
-     every control inside is a real input or button. -->
+<!-- The click/keydown handlers expand the resting bar on edge click and fold
+     the phone sheet (scrim tap, Escape); every control inside is a real input or button. -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <form
 	class="card composer"
 	class:expanded
 	class:interactive
+	class:recording={voiceActive}
 	bind:this={formEl}
 	onsubmit={submit}
 	oninput={() => (dirty = true)}
@@ -303,9 +387,9 @@
 				     selected pill). Color is inherited via the .interactive
 				     ancestor rule so it tints with the run mode. -->
 				{#if interactive}
-					<ChatCircleTextIcon size={16} weight="bold" />
+					<ChatCircleTextIcon size={15} weight="bold" />
 				{:else}
-					<CpuIcon size={16} weight="bold" />
+					<CpuIcon size={15} weight="bold" />
 				{/if}
 				{interactive ? 'Interactively Driven Run' : 'Autonomous Run'}
 			</span>
@@ -322,16 +406,37 @@
 			}}
 		/>
 	{/if}
-	<textarea
-		class="task"
-		class:collapsed={!expanded}
-		bind:this={taEl}
-		bind:value={text}
-		rows={expanded ? 4 : 1}
-		placeholder={interactive ? 'Message the agent to start a chat…' : 'Start a run…'}
-		onkeydown={onTaskKey}
-		oninput={onTaskInput}
-	></textarea>
+	<div class="task-row" class:collapsed={!expanded}>
+		<textarea
+			class="task"
+			class:collapsed={!expanded}
+			bind:this={taEl}
+			bind:value={text}
+			rows={expanded ? 3 : 1}
+			placeholder={voiceActive && !text
+				? 'Listening…'
+				: interactive
+					? 'Message the agent to start a chat…'
+					: 'Start a run…'}
+			onkeydown={onTaskKey}
+			oninput={onTaskInput}
+		></textarea>
+		{#if !expanded && voiceVisible}
+			<button
+				type="button"
+				class="collapsed-mic"
+				aria-label="Voice input"
+				title="Voice input — click to dictate"
+				onmousedown={(e) => e.preventDefault()}
+				onclick={startVoiceFromCollapsed}
+			>
+				<MicrophoneIcon size={16} />
+			</button>
+		{/if}
+	</div>
+	{#if expanded && voiceInterim}
+		<p class="voice-preview" role="status" aria-live="polite">{voiceInterim}</p>
+	{/if}
 	{#if expanded}
 		<div class="run-opts">
 			<ComposerOptions
@@ -377,26 +482,51 @@
 			     a verb, and keeping it short prevents the button from
 			     wrapping to a second line. Starting: brief action word
 			     before navigation. -->
-			<button class="primary start" class:interactive disabled={busy || !!unlooped || !text.trim()}>
-				<span>
-					{#if stage === 'resolving'}
-						{workspaceSummary || 'workspace'}
-					{:else if stage === 'starting'}
-						{interactive ? 'Sending…' : 'Starting…'}
+			<div class="submit-actions">
+				<VoiceButton
+					bind:this={voiceBtn}
+					bind:active={voiceActive}
+					bind:interim={voiceInterim}
+					bind:error={voiceError}
+					disabled={busy || !!unlooped}
+					onStart={onVoiceStart}
+					onTranscript={onVoiceTranscript}
+				/>
+				<button class="primary start" class:interactive disabled={busy || voiceActive || !!unlooped || !text.trim()}>
+					<span>
+						{#if stage === 'resolving'}
+							{workspaceSummary || 'workspace'}
+						{:else if stage === 'starting'}
+							{interactive ? 'Sending…' : 'Starting…'}
+						{:else}
+							{interactive ? 'Send' : 'Start'}
+						{/if}
+					</span>
+					{#if busy}
+						<span class="spin"><CircleNotchIcon size={14} weight="bold" /></span>
 					{:else}
-						{interactive ? 'Send' : 'Start'}
+						<kbd class="kbd">
+							{#if isMac}<CommandIcon size={13} weight="bold" />{:else}Ctrl{/if}
+							<KeyReturnIcon size={13} weight="bold" />
+						</kbd>
 					{/if}
-				</span>
-				{#if busy}
-					<span class="spin"><CircleNotchIcon size={14} weight="bold" /></span>
-				{:else}
-					<kbd class="kbd">
-						{#if isMac}<CommandIcon size={13} weight="bold" />{:else}Ctrl{/if}
-						<KeyReturnIcon size={13} weight="bold" />
-					</kbd>
-				{/if}
-			</button>
+				</button>
+			</div>
 		</div>
+	{/if}
+	{#if voiceError}
+		<p class="err voice-err" role="alert">
+			<span>{voiceError}</span>
+			<button
+				type="button"
+				class="dismiss-err"
+				aria-label="Dismiss voice error"
+				onclick={() => {
+					voiceBtn?.clearError();
+					voiceError = '';
+				}}>×</button
+			>
+		</p>
 	{/if}
 	{#if unlooped}
 		<div class="unlooped" role="alert">
@@ -414,23 +544,25 @@
 	/* One integrated input surface: title + textarea + controls share the box,
 	   and the box border is the focus ring (color only, so nothing shifts). */
 	.composer {
-		padding: 0.6rem 0.8rem;
-		transition: border-color 0.12s ease;
+		padding: 0.7rem 0.85rem 0.6rem;
+		border-radius: 14px;
+		border-color: color-mix(in srgb, var(--text-dim) 26%, var(--border));
+		box-shadow: 0 1px 2px rgb(0 0 0 / 0.18);
+		transition: border-color 0.14s ease, box-shadow 0.14s ease;
 	}
-	/* Resting bar: the textarea fills the whole box (padding included), so a click
-	   anywhere expands it and the single line stays vertically centered. */
+	/* Resting bar: single-line flex row with an optional subtle voice trigger on the right. */
 	.composer:not(.expanded) {
-		padding: 0;
+		padding: 0.3rem 0.45rem 0.3rem 0.85rem;
 		cursor: text;
 	}
-	.composer:not(.expanded) .task {
-		padding: 0.7rem 0.85rem;
-	}
 	.composer.expanded:focus-within {
-		border-color: var(--accent);
+		border-color: color-mix(in srgb, var(--accent) 65%, var(--border));
 	}
 	.composer.interactive.expanded:focus-within {
-		border-color: var(--chat);
+		border-color: color-mix(in srgb, var(--chat) 65%, var(--border));
+	}
+	.composer.expanded.recording {
+		border-color: color-mix(in srgb, var(--err) 55%, var(--border));
 	}
 	/* Header: the mode toggle (icons) + a descriptive title naming the mode, so
 	   the icons are self-explanatory. */
@@ -438,46 +570,97 @@
 		display: flex;
 		align-items: center;
 		gap: 0.6rem;
-		margin-bottom: 0.4rem;
+		margin-bottom: 0.35rem;
 	}
 	.mode-title {
 		display: inline-flex;
 		align-items: center;
-		gap: 0.4rem;
-		font-size: var(--fs-md);
+		gap: 0.35rem;
+		font-size: var(--fs-sm);
 		font-weight: 500;
+		letter-spacing: 0.01em;
 		color: var(--accent);
 	}
 	.interactive .mode-title {
 		color: var(--chat);
 	}
-	.title {
+	/* Outrank app.css's global `input:not([type='checkbox']):not([type='radio'])`
+	   so the title sits seamlessly inside the composer card without a nested box. */
+	.composer.expanded input.title:not([type='checkbox']):not([type='radio']) {
 		background: transparent;
 		border: none;
+		border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+		border-radius: 0;
 		font-size: var(--fs-lg);
 		font-weight: 500;
-		padding: 0.2rem 0.3rem;
-		margin-bottom: 0.2rem;
+		color: var(--text-strong);
+		padding: 0.15rem 0 0.45rem;
+		margin-bottom: 0.45rem;
+		box-shadow: none;
+	}
+	.composer.expanded input.title:not([type='checkbox']):not([type='radio']):focus,
+	.composer.expanded input.title:not([type='checkbox']):not([type='radio']):focus-visible {
+		outline: none;
+		border-bottom-color: color-mix(in srgb, var(--text-dim) 45%, var(--border));
+		box-shadow: none;
 	}
 	.title::placeholder {
 		color: var(--text-dim);
 		font-weight: 400;
 	}
-	.task {
+	.task-row {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+	}
+	.composer textarea.task {
 		background: transparent;
 		border: none;
-		padding: 0.2rem 0.3rem;
+		border-radius: 0;
+		padding: 0.15rem 0;
+		resize: none;
+		line-height: 1.5;
+		box-shadow: none;
 	}
-	.task:focus {
+	.composer:not(.expanded) textarea.task {
+		padding: 0.4rem 0;
+	}
+	.composer textarea.task:focus,
+	.composer textarea.task:focus-visible {
 		outline: none;
+		border: none;
+		box-shadow: none;
 	}
 	.task.collapsed {
-		resize: none;
 		overflow: hidden;
 	}
-	.expanded .task {
-		min-height: 4.5rem;
-		margin-bottom: 0.4rem;
+	.composer.expanded textarea.task {
+		min-height: 4.25rem;
+		max-height: 18rem;
+		overflow-y: auto;
+		margin-bottom: 0.45rem;
+	}
+	.collapsed-mic {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		width: 2rem;
+		height: 2rem;
+		padding: 0;
+		border-radius: var(--radius-pill);
+		background: none;
+		border: 1px solid transparent;
+		color: var(--text-dim);
+		cursor: pointer;
+		transition: color 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
+	}
+	@media (hover: hover) {
+		.collapsed-mic:hover {
+			color: var(--text);
+			background: var(--bg-elev2);
+			border-color: var(--border);
+		}
 	}
 	.run-opts:has(> :global(*)) {
 		margin-bottom: 0.5rem;
@@ -485,12 +668,29 @@
 	.footer {
 		display: flex;
 		align-items: center;
-		gap: 0.5rem;
+		gap: 0.35rem;
 		flex-wrap: wrap;
+		padding-top: 0.55rem;
+		border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+	}
+	@media (min-width: 641px) {
+		.footer {
+			flex-wrap: nowrap;
+		}
+		.footer > :global(.wrap) {
+			min-width: 0;
+			flex: 0 1 auto;
+		}
+		.footer > :global(.wrap > .trigger) {
+			max-width: 100%;
+		}
 	}
 	.modes {
 		display: inline-flex;
-		gap: 0.15rem;
+		align-items: center;
+		flex-shrink: 0;
+		gap: 0.1rem;
+		height: 2rem;
 		background: var(--bg);
 		border: 1px solid var(--border);
 		border-radius: var(--radius-pill);
@@ -499,10 +699,13 @@
 	.modes button {
 		display: inline-flex;
 		align-items: center;
+		justify-content: center;
+		height: 1.65rem;
+		min-height: 0;
 		background: none;
 		border: none;
 		border-radius: var(--radius-pill);
-		padding: 0.3rem 0.55rem;
+		padding: 0 0.5rem;
 		color: var(--text-dim);
 		cursor: pointer;
 	}
@@ -513,12 +716,56 @@
 	.interactive .modes button.on {
 		color: var(--chat);
 	}
-	.start {
+	.submit-actions {
 		margin-left: auto;
 		display: inline-flex;
 		align-items: center;
+		gap: 0.4rem;
+		flex-shrink: 0;
+	}
+	.start {
+		display: inline-flex;
+		align-items: center;
 		justify-content: center;
-		gap: 0.45rem;
+		gap: 0.4rem;
+		height: 2rem;
+		padding: 0 0.75rem;
+		border-radius: var(--radius-pill);
+		font-size: var(--fs-sm);
+		font-weight: 500;
+		transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+	}
+	.start:disabled {
+		background: var(--bg-elev2);
+		border-color: var(--border);
+		color: var(--text-dim);
+		opacity: 0.7;
+	}
+	.voice-preview {
+		margin: 0 0 0.5rem;
+		padding: 0.35rem 0.6rem;
+		border-radius: var(--radius-sm);
+		background: color-mix(in srgb, var(--bg-elev2) 70%, transparent);
+		color: var(--text);
+		font-size: var(--fs-md);
+		line-height: 1.45;
+		white-space: pre-wrap;
+		word-break: break-word;
+	}
+	.voice-err {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+	}
+	.dismiss-err {
+		background: none;
+		border: none;
+		color: inherit;
+		cursor: pointer;
+		padding: 0 0.25rem;
+		font-size: var(--fs-md);
+		line-height: 1;
+		min-height: 0;
 	}
 	/* Submit spinner: occupies the trailing keycap's slot, so the button keeps
 	   its idle width (no long text, no layout shift). Uses app.css's shared
@@ -527,7 +774,7 @@
 		display: inline-flex;
 		animation: spin 0.8s linear infinite;
 	}
-	.start.interactive {
+	.start.interactive:not(:disabled) {
 		background: var(--chat);
 		border-color: var(--chat);
 		color: var(--on-accent);
@@ -584,14 +831,18 @@
 		.head {
 			margin-bottom: var(--sp-2);
 		}
-		.title {
-			padding: 0 var(--sp-1);
-			margin-bottom: var(--sp-1);
-		}
-		.expanded .task {
-			min-height: 0;
+		.composer.expanded input.title:not([type='checkbox']):not([type='radio']) {
+			padding: 0 0 var(--sp-2);
 			margin-bottom: var(--sp-2);
-			resize: none;
+		}
+		.composer.expanded textarea.task {
+			min-height: 5.5rem;
+			max-height: min(18rem, 30dvh);
+			margin-bottom: var(--sp-2);
+		}
+		.collapsed-mic {
+			width: var(--tap);
+			height: var(--tap);
 		}
 		.footer {
 			position: sticky;
@@ -609,9 +860,14 @@
 		}
 		.footer > :global(.wrap > .trigger) {
 			width: 100%;
+			height: var(--tap);
+		}
+		.modes {
+			height: var(--tap);
 		}
 		.modes button {
 			position: relative;
+			height: 36px;
 			min-height: 36px;
 			min-width: var(--tap);
 			justify-content: center;
@@ -621,9 +877,15 @@
 			position: absolute;
 			inset: -4px 0;
 		}
-		.start {
+		.submit-actions {
 			flex-basis: 100%;
 			margin-left: 0;
+			gap: var(--sp-2);
+		}
+		.start {
+			flex: 1;
+			height: var(--tap);
+			font-size: var(--fs-body);
 		}
 		.kbd {
 			display: none;

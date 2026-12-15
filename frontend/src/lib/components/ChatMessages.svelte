@@ -25,12 +25,14 @@
 	// transcript — the scroll container and its pinning, phase cards, the status
 	// bar, the composer — stays with the caller, as does ownership of `preview`
 	// and `optimistic` (the live page produces them; the log viewer passes none).
-	import { tick } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import { beforeNavigate, pushState } from '$app/navigation';
 	import { api } from '#lib/api.ts';
 	import { viewport } from '#lib/viewport.svelte.ts';
 	import type { ChatBubble, ChatToolCall, AgentEvent, Refusal, StopNotice } from '#lib/types.ts';
 	import CopyButton from './CopyButton.svelte';
+	import SpeakButton from './SpeakButton.svelte';
+	import { tts } from '#lib/ttsState.svelte.ts';
 	import ChatNavigator from './ChatNavigator.svelte';
 	import ToolCall from './ToolCall.svelte';
 	import Thoughts from './Thoughts.svelte';
@@ -38,6 +40,7 @@
 	import StopNoticeView from './StopNotice.svelte';
 	import VerdictBadge from './VerdictBadge.svelte';
 	import { renderMarkdown } from '#lib/markdown.ts';
+	import { renderPlainWithMath } from '#lib/math.ts';
 	import { serverSettings } from '#lib/serverSettings.svelte.ts';
 	import { formatTimestamp } from '#lib/time.ts';
 	import {
@@ -262,11 +265,23 @@
 		closeToolDetail();
 	}
 	beforeNavigate((nav) => {
+		// Stop audio on every navigation (including ?phase= changes on the same
+		// pathname), except popping a same-URL shallow history entry (such as
+		// closing the phone tool-detail modal via history.back()).
+		const sameURLPop =
+			nav.type === 'popstate' &&
+			nav.from != null &&
+			nav.to != null &&
+			nav.to.url.href === nav.from.url.href;
+		if (!sameURLPop) {
+			tts.stop();
+		}
 		if (nav.type !== 'popstate' && toolEntry) {
 			toolEntry = false;
 			closeToolDetail();
 		}
 	});
+	onDestroy(() => tts.stop());
 </script>
 
 			<!-- Chatbot output, rendered inline (no bubble) so its width is stable;
@@ -287,9 +302,14 @@
 				{@const rewrite = streaming ? '' : rewriteText}
 				{@const showRewrite = !!rewrite && !showOriginal[step]}
 				{@const shown = showRewrite ? (rewrite as string) : content}
+				{@const speakKey = eid || `s${step}`}
+				{@const speaking = tts.isActive(speakKey)}
 				<div class="asst-inline" data-eid={eid}>
 					{#if content && !streaming}
-						<span class="asst-copy"><CopyButton text={shown} /></span>
+						<span class="asst-copy" class:speaking>
+							<CopyButton text={shown} />
+							<SpeakButton key={speakKey} text={shown} />
+						</span>
 					{/if}
 					<!-- The marker lives on an INNER box: .asst-inline carries the copy
 					     button at right:100%, so shifting its edges moves the button. -->
@@ -319,6 +339,10 @@
 									</button>
 								</span>
 							</div>
+						{/if}
+						{#if content && !streaming && speaking && tts.SpeakBar}
+							{@const Bar = tts.SpeakBar}
+							<Bar key={speakKey} />
 						{/if}
 						{#if thoughts}<Thoughts {thoughts} {streaming} />{/if}
 						{#if content}<div class="md">{@html renderMarkdown(shown, { linkifyArtifacts: true })}</div>{/if}
@@ -378,7 +402,7 @@
 								<RepeatIcon size={13} weight="bold" />{tickLabel(m.loop)}
 								{#if tick}<span class="dim">· {tick.summary}</span>{/if}
 							</div>
-							<span class="content">{tick?.prompt ?? m.content}</span>
+							<span class="content">{@html renderPlainWithMath(tick?.prompt ?? m.content)}</span>
 							<div class="time dim">{formatTimestamp(m.created_at)}</div>
 						</div>
 					</div>
@@ -390,7 +414,7 @@
 							     literal whitespace between <span> and the content
 							     in this template source doesn't render as a
 							     leading space/newline inside the user message. -->
-							<span class="content">{m.content}</span>
+							<span class="content">{@html renderPlainWithMath(m.content)}</span>
 							<div class="time dim">{formatTimestamp(m.created_at)}</div>
 						</div>
 					</div>
@@ -521,7 +545,7 @@
 						     pastes don't collapse to one line — otherwise the
 						     bubble would visibly grow taller on the swap to the
 						     server-echoed canonical message. -->
-						<span class="content">{o.content}</span>
+						<span class="content">{@html renderPlainWithMath(o.content)}</span>
 						<!-- "sending…" occupies the same slot as the committed timestamp, so
 						     the swap doesn't shift height or flash a changing time. -->
 						<div class="time dim">sending…</div>
@@ -693,11 +717,16 @@
 		position: absolute;
 		top: 0;
 		right: 100%;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 0.15rem;
 		padding-right: 0.35rem;
 		opacity: 0;
 		transition: opacity 0.1s ease;
 	}
-	.asst-inline:hover .asst-copy {
+	.asst-inline:hover .asst-copy,
+	.asst-copy.speaking {
 		opacity: 1;
 	}
 	/* Inbound messages (peer agent / environment notify): right-flushed bubbles
@@ -985,6 +1014,8 @@
 		.bubble-copy,
 		.asst-copy {
 			display: flex;
+			flex-direction: row;
+			gap: var(--sp-4);
 			opacity: 1;
 			padding: 0;
 			top: auto;
@@ -993,7 +1024,8 @@
 			bottom: 0;
 		}
 		.bubble-copy :global(.copy),
-		.asst-copy :global(.copy) {
+		.asst-copy :global(.copy),
+		.asst-copy :global(.speak) {
 			position: relative;
 			width: 28px;
 			height: 28px;
@@ -1001,12 +1033,14 @@
 			justify-content: center;
 		}
 		.bubble-copy :global(.copy svg),
-		.asst-copy :global(.copy svg) {
+		.asst-copy :global(.copy svg),
+		.asst-copy :global(.speak svg) {
 			width: 16px;
 			height: 16px;
 		}
 		.bubble-copy :global(.copy)::after,
-		.asst-copy :global(.copy)::after {
+		.asst-copy :global(.copy)::after,
+		.asst-copy :global(.speak)::after {
 			content: '';
 			position: absolute;
 			inset: calc((28px - var(--tap)) / 2);
@@ -1017,11 +1051,14 @@
 		.bubble:has(> .bubble-copy) > .time {
 			padding-right: 28px;
 		}
-		/* Assistant: the copy shares the pill row when there is one; otherwise it
-		   gets its own 28px line, which the end-of-turn timestamp moves up into
+		/* Assistant: the actions share the pill row when there is one; otherwise they
+		   get their own 28px line, which the end-of-turn timestamp moves up into
 		   (hosts stack the transcript with a --sp-2 gap). */
 		.asst-inline:has(> .asst-copy) > .tools {
 			padding-right: var(--tap);
+		}
+		.asst-inline:has(> .asst-copy > :global(.speak)) > .tools {
+			padding-right: calc(var(--tap) * 2);
 		}
 		.asst-inline:has(> .asst-copy):not(:has(> .tools)) {
 			padding-bottom: 28px;

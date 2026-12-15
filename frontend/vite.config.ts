@@ -17,13 +17,41 @@
 import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { sveltePhosphorOptimize } from 'phosphor-svelte/vite';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
+
+// Strip legacy .woff/.ttf @font-face fallbacks from KaTeX's stylesheet so the
+// go:embed binary ships only modern .woff2 math fonts (~296 KB instead of ~1.2 MB).
+// Fails the build if upstream KaTeX CSS changes stop matching so fallback fonts
+// cannot silently ship again.
+function katexWoff2Only(): Plugin {
+	return {
+		name: 'katex-woff2-only',
+		enforce: 'pre',
+		transform(code, id) {
+			const cleanId = id.split('?')[0];
+			if (!cleanId.endsWith('/katex/dist/katex.min.css') && !cleanId.endsWith('/katex/dist/katex.css')) {
+				return null;
+			}
+			const stripped = code.replace(/,\s*url\(fonts\/[^)]+\.(?:woff|ttf)\)\s*format\("[^"]+"\)/g, '');
+			if (stripped === code) {
+				throw new Error(
+					'katex-woff2-only: matched KaTeX CSS but stripped no .woff/.ttf @font-face fallbacks; update the regex for the new KaTeX CSS format',
+				);
+			}
+			return {
+				code: stripped,
+				map: null,
+			};
+		},
+	};
+}
 
 export default defineConfig({
 	// sveltePhosphorOptimize rewrites barrel `import { X } from 'phosphor-svelte'`
 	// to per-icon subpaths so only used icons are bundled (otherwise the whole
 	// ~8MB icon dataset is pulled in).
 	plugins: [
+		katexWoff2Only(),
 		sveltekit({
 			compilerOptions: {
 				// Force runes mode for the project, except for libraries.
@@ -54,6 +82,12 @@ export default defineConfig({
 			'/api': {
 				target: 'http://localhost:26759',
 				changeOrigin: true,
+				ws: true,
+				configure: (proxy) => {
+					proxy.on('proxyReqWs', (proxyReq) => {
+						proxyReq.setHeader('origin', 'http://localhost:26759');
+					});
+				},
 			},
 		},
 	},
