@@ -66,7 +66,7 @@ type Config struct {
 	Loop LoopConfig `toml:"loop"`
 	// Agent holds settings for how agents behave (see AgentConfig).
 	Agent AgentConfig `toml:"agent"`
-	// AmplioBinPaths are directories prepended to $PATH at startup so amplio's
+	// AmplioBinPaths are directories appended to $PATH at startup so amplio's
 	// shipped 1p CLI tools (e.g. web_search) resolve by bare name for both our
 	// probes and the agent's bash subprocesses. Omitted → the built-in default;
 	// explicit empty list → none.
@@ -247,14 +247,14 @@ var DefaultEmbedModel = EmbedModelLocal
 var DefaultListen = "localhost:26759"
 
 // DefaultAmplioBinPath is the fallback for amplio_bin_paths in config.toml
-// (prepended to $PATH at startup). Empty in OSS; a 1P init in
+// (appended to $PATH at startup). Empty in OSS; a 1P init in
 // load_internal.go overrides it to the corp release dir holding amplio's
 // shipped 1P CLI tools.
 var DefaultAmplioBinPath = ""
 
-// BinPaths returns the directories to prepend to $PATH at startup, falling back
+// BinPaths returns the directories to append to $PATH at startup, falling back
 // to the built-in default only when amplio_bin_paths is omitted entirely (nil).
-// An explicit empty list disables the prepend.
+// An explicit empty list disables the append.
 func (c Config) BinPaths() []string {
 	if c.AmplioBinPaths == nil {
 		return []string{DefaultAmplioBinPath}

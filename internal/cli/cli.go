@@ -26,6 +26,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -51,7 +52,7 @@ func (t Tool) Available() bool {
 
 // availability probes every tool concurrently and returns name → available.
 // A LookPath stat over a cloud-backed $PATH entry (e.g. the corp BinFS dir
-// amplio prepends) can run into many tens of ms cold; serializing 6 of these
+// amplio appends) can run into many tens of ms cold; serializing 6 of these
 // at startup is the difference between "snappy" and "occasionally hangs for a
 // second". Goroutines are cheap and the tool list is small, so an unbounded
 // fan-out is fine. Each goroutine writes a disjoint slice index — no mutex
@@ -136,33 +137,80 @@ func All() []Tool {
 // their bounded context free of research-tool snippets.
 func DefaultTools() []Tool { return All() }
 
-// BindPaths prepends dirs to $PATH (highest priority first) so amplio's shipped
-// 1p tools resolve by bare name in both our probes and the agent's bash
+// BindPaths appends dirs to $PATH (in the given order) so amplio's shipped 1p
+// tools resolve by bare name in both our probes and the agent's bash
 // subprocesses (which inherit our environment). Call once at startup, before
 // launching agents. Nonexistent dirs are harmless; empty entries are skipped.
+//
+// Appending rather than prepending means a bound dir only ever supplies names
+// that nothing else on $PATH provides, so bash, git, and every other installed
+// command keep resolving to the system copy. That matters when a bound dir
+// misbehaves: a locked corp BinFS release mountpoint answers every name looked
+// up under it with a stub that fails, and in front of /usr/bin it shadowed even
+// bash. A bound dir already on $PATH (e.g. inherited from a parent amplio that
+// prepended it) is moved to the end rather than duplicated.
 func BindPaths(dirs []string) {
-	var prepend []string
+	bound := map[string]bool{}
+	var tail []string
 	for _, d := range dirs {
-		if d != "" {
-			prepend = append(prepend, d)
+		if d == "" || bound[filepath.Clean(d)] {
+			continue
 		}
+		bound[filepath.Clean(d)] = true
+		tail = append(tail, d)
 	}
-	if len(prepend) == 0 {
+	if len(tail) == 0 {
 		return
 	}
-	sep := string(os.PathListSeparator)
-	joined := strings.Join(prepend, sep)
+	var kept []string
 	if cur := os.Getenv("PATH"); cur != "" {
-		joined += sep + cur
+		for _, e := range filepath.SplitList(cur) {
+			if e == "" || !bound[filepath.Clean(e)] {
+				kept = append(kept, e)
+			}
+		}
 	}
-	_ = os.Setenv("PATH", joined)
+	_ = os.Setenv("PATH", strings.Join(append(kept, tail...), string(os.PathListSeparator)))
+}
+
+// checkBoundDir, when non-nil, inspects one bound bin dir and returns a
+// warning for the operator, or "" if the dir looks healthy. OSS builds leave
+// it nil; corp builds install a check for a locked BinFS release mountpoint.
+var checkBoundDir func(dir string) string
+
+// WarnBoundDirs runs the build's bound-dir check (if any) over dirs and writes
+// each problem it finds to w as a prominent warning block, in bold red when w
+// is a TTY and NO_COLOR is unset. Call it at startup, after PrintStatus, so
+// the warning is the last thing the operator sees.
+func WarnBoundDirs(w io.Writer, dirs []string) {
+	if checkBoundDir == nil {
+		return
+	}
+	color := isTTY(w) && os.Getenv("NO_COLOR") == ""
+	seen := map[string]bool{}
+	for _, d := range dirs {
+		if d == "" || seen[filepath.Clean(d)] {
+			continue
+		}
+		seen[filepath.Clean(d)] = true
+		msg := checkBoundDir(d)
+		if msg == "" {
+			continue
+		}
+		block := "WARNING: " + strings.ReplaceAll(strings.TrimRight(msg, "\n"), "\n", "\n  ")
+		if color {
+			block = cBoldRed + block + cReset
+		}
+		fmt.Fprintf(w, "\n%s\n\n", block)
+	}
 }
 
 // ANSI colors for the status block (used only when writing to a TTY).
 const (
-	cReset  = "\x1b[0m"
-	cGreen  = "\x1b[32m"
-	cYellow = "\x1b[33m"
+	cReset   = "\x1b[0m"
+	cGreen   = "\x1b[32m"
+	cYellow  = "\x1b[33m"
+	cBoldRed = "\x1b[1;31m"
 )
 
 // PrintStatus writes a one-time, operator-facing block listing each tool's

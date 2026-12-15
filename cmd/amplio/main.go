@@ -508,12 +508,15 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// bindCLITools prepends the configured amplio bin dirs to $PATH (so shipped 1p
-// CLI tools resolve by bare name for our probes and the agent's bash subprocess)
-// and warns the operator once about any optional tool that isn't installed.
+// bindCLITools appends the configured amplio bin dirs to $PATH (so shipped 1p
+// CLI tools resolve by bare name for our probes and the agent's bash subprocess),
+// warns the operator once about any optional tool that isn't installed, and
+// flags a bound dir that is unusable (corp: a locked BinFS release).
 func bindCLITools(cfg config.Config) {
-	cli.BindPaths(cfg.BinPaths())
+	dirs := cfg.BinPaths()
+	cli.BindPaths(dirs)
 	cli.PrintStatus(os.Stderr, cli.All())
+	cli.WarnBoundDirs(os.Stderr, dirs)
 }
 
 // buildManager wires a run manager and its commit notifier over a store. The

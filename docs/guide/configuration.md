@@ -32,7 +32,7 @@ below). Other useful configs:
 | `listen` | `localhost:26759` | bind address for `amplio serve` |
 | `db` | `<data-dir>/amplio.db` | SQLite path; useful to point at a faster disk |
 | `token` | generated once | web auth token; generated into `auth.token` on first start and reused, so browser sessions survive restarts. Set it here to pin a known value |
-| `amplio_bin_paths` | built-in | directories prepended to the agent's `$PATH` |
+| `amplio_bin_paths` | built-in | directories appended to the agent's `$PATH`, so they never shadow installed commands |
 | `[run] llms` | — | the model menu offered for new runs; the first entry is the default |
 | `[skills] dirs` | built-in | skill source directories, layered in order |
 | `[skills] blocked` | — | skill names to exclude from every source |

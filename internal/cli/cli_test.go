@@ -17,6 +17,8 @@ package cli
 import (
 	"bytes"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -39,6 +41,7 @@ func TestAvailable(t *testing.T) {
 func TestBindPaths(t *testing.T) {
 	orig := os.Getenv("PATH")
 	t.Cleanup(func() { _ = os.Setenv("PATH", orig) })
+	sep := string(os.PathListSeparator)
 
 	BindPaths(nil)
 	if os.Getenv("PATH") != orig {
@@ -49,14 +52,60 @@ func TestBindPaths(t *testing.T) {
 		t.Error("BindPaths with only empty entries should be a no-op")
 	}
 
-	dir := "/zzz-amplio-test-bin"
-	BindPaths([]string{dir})
-	got := os.Getenv("PATH")
-	if !strings.HasPrefix(got, dir+string(os.PathListSeparator)) {
-		t.Errorf("BindPaths should prepend %q; PATH=%q", dir, got)
+	// Appended after the existing PATH, in order, so a bound dir can never
+	// shadow an installed command.
+	_ = os.Setenv("PATH", "/usr/bin"+sep+"/bin")
+	BindPaths([]string{"/zzz-a", "", "/zzz-b", "/zzz-a/"})
+	if got, want := os.Getenv("PATH"), "/usr/bin"+sep+"/bin"+sep+"/zzz-a"+sep+"/zzz-b"; got != want {
+		t.Errorf("BindPaths([/zzz-a, \"\", /zzz-b, /zzz-a/]) with PATH=/usr/bin:/bin: PATH = %q, want %q", got, want)
 	}
-	if !strings.Contains(got, orig) {
-		t.Error("BindPaths should preserve the existing PATH")
+
+	// A bound dir already on PATH (say, inherited at the front from a parent
+	// that prepended it) moves to the end; other entries, empty ones included,
+	// keep their order.
+	_ = os.Setenv("PATH", "/zzz-a/"+sep+"/usr/bin"+sep+sep+"/bin"+sep+"/zzz-a")
+	BindPaths([]string{"/zzz-a"})
+	if got, want := os.Getenv("PATH"), "/usr/bin"+sep+sep+"/bin"+sep+"/zzz-a"; got != want {
+		t.Errorf("BindPaths([/zzz-a]) with /zzz-a already on PATH: PATH = %q, want %q", got, want)
+	}
+
+	_ = os.Setenv("PATH", "")
+	BindPaths([]string{"/zzz-a"})
+	if got := os.Getenv("PATH"); got != "/zzz-a" {
+		t.Errorf("BindPaths([/zzz-a]) with empty PATH: PATH = %q, want %q", got, "/zzz-a")
+	}
+}
+
+func TestBindPathsDoesNotShadow(t *testing.T) {
+	orig := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", orig) })
+
+	// A bound dir that answers every name (as a locked BinFS mount does) must
+	// not take over a command found earlier on PATH.
+	sys, bound := t.TempDir(), t.TempDir()
+	for _, f := range []string{filepath.Join(sys, "tool"), filepath.Join(bound, "tool"), filepath.Join(bound, "only-bound")} {
+		if err := os.WriteFile(f, []byte("#!/bin/sh\n"), 0o700); err != nil { //nolint:gosec // LookPath needs the exec bit
+			t.Fatal(err)
+		}
+	}
+	_ = os.Setenv("PATH", sys)
+	BindPaths([]string{bound})
+	if got, err := exec.LookPath("tool"); err != nil || got != filepath.Join(sys, "tool") {
+		t.Errorf("after BindPaths, LookPath(tool) = %q, %v; want %q", got, err, filepath.Join(sys, "tool"))
+	}
+	if got, err := exec.LookPath("only-bound"); err != nil || got != filepath.Join(bound, "only-bound") {
+		t.Errorf("after BindPaths, LookPath(only-bound) = %q, %v; want %q", got, err, filepath.Join(bound, "only-bound"))
+	}
+}
+
+func TestWarnBoundDirsNoCheck(t *testing.T) {
+	orig := checkBoundDir
+	t.Cleanup(func() { checkBoundDir = orig })
+	checkBoundDir = nil
+	var buf bytes.Buffer
+	WarnBoundDirs(&buf, []string{t.TempDir()})
+	if buf.Len() != 0 {
+		t.Errorf("WarnBoundDirs with no check installed wrote %q, want \"\"", buf.String())
 	}
 }
 
