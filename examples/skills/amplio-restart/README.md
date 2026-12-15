@@ -63,7 +63,11 @@ ends the agent's own tool call. So the work is split in two.
    apart by their parent.
    If something else brings the server back first (a `while :; do amplio serve;
    done` loop, a supervisor), the worker doesn't start a second one: it reports
-   `restarted WITH PROBLEMS` and says who restarted it.
+   `restarted WITH PROBLEMS`, says who restarted it, and names the `--build`,
+   `--set` or `--unset` that server may not have picked up. That includes a server
+   that is slow to come up: if the worker's own start exits while another process
+   holds the data dir's lock, the worker waits for that one instead of failing or
+   rolling back.
 5. Wait until `server.json` names that process and `/api/about` answers (up to
    120 s). If it exits or doesn't answer and the binary was new, stop it, keep it
    as `<binary>.failed`, move `.prev` back, and start again.
@@ -75,17 +79,18 @@ ends the agent's own tool call. So the work is split in two.
    `restarted`, `restarted WITH PROBLEMS`, `ROLLED BACK` or `FAILED`. By then
    amplio's boot recovery has resumed that session.
 
-The server token, `?token=` values, passwords inside URLs (`scheme://user:pw@host`,
-e.g. a `DATABASE_URL`) and the values of env vars whose names look secret (`KEY`,
-`TOKEN`, `SECRET`, `PASS`, `AUTH`, `CRED`, `COOKIE`, `DSN`, `PRIVATE`) are never
-written to the log, the result files, the `--check` output or the message. No
-environment is ever stored on disk beyond the launch spec, which exists for the
-moment between writing it and the exec; a later restart removes any spec a killed
-worker left behind.
+The server token, `?token=` values, passwords inside URLs (`scheme://user:pw@host`
+or `scheme://:pw@host`, e.g. a `DATABASE_URL` or `REDIS_URL`) and the values of env
+vars whose names look secret (`KEY`, `TOKEN`, `SECRET`, `PASS`, `AUTH`, `CRED`,
+`COOKIE`, `DSN`, `PRIVATE`) are never written to the log, the result files, the
+`--check` output or the message. No environment is ever stored on disk beyond the
+launch spec, which exists for the moment between writing it and the exec; a later
+restart removes any spec a killed worker left behind.
 
 ## Requirements
 
-Linux (`/proc`), Python 3.9+, and `tmux` if your server runs in a tmux pane.
+Linux (`/proc`; elsewhere it stops with that message), Python 3.9+, and `tmux` if
+your server runs in a tmux pane.
 `--build` runs `make build` in the source checkout; nothing else is needed.
 
 ## Install
@@ -128,10 +133,12 @@ Covered: an agent restarting the server it runs in, from its own tool call; anot
 run's tool call in flight during the restart (it is interrupted and redone after
 recovery); a refused second restart; a server replaced while the worker waits;
 the pid-reuse guard; rollback from a broken binary, detached and in a pane; a
-failed build; `--build` onto a new binary, keeping the binary's mode;
-`--set`/`--unset` and the env diff; `--test-llms` flagging a model that doesn't
-answer; redaction, and no environment left on disk or on a command line; refusing
-systemd services and `go run`; and a server under a restart loop.
+failed build; `--build` onto a new binary, keeping the binary's mode and running
+`make` with the server's umask; `--set`/`--unset` and the env diff; `--test-llms`
+flagging a model that doesn't answer; redaction (including URL passwords), and no
+environment left on disk or on a command line; refusing systemd services and
+`go run`; a server under a restart loop, and one from a supervisor that takes the
+data dir first but is slow to come up; a non-ASCII data dir; and the Linux check.
 
 ## Notes on amplio behaviour
 

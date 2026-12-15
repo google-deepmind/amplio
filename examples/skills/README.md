@@ -87,4 +87,5 @@ check what else is running first, and never retry a failed restart on your own.
 examples/skills/amplio-restart/scripts/amplio-restart --check   # read-only: what a restart would do
 ```
 
-Details, the test suite and limits: [amplio-restart/README.md](amplio-restart/README.md).
+It needs Linux (`/proc`). Details, the test suite and limits:
+[amplio-restart/README.md](amplio-restart/README.md).

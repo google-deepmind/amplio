@@ -208,6 +208,38 @@ func TestResumesOnItsOwn_IgnoresUnknownEvents(t *testing.T) {
 	}
 }
 
+// A provider notice recorded after the final reply leaves the stream at rest
+// too: the session wrote it after its own turn.
+func TestResumesOnItsOwn_IgnoresTrailingProviderNotices(t *testing.T) {
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ctx := t.Context()
+	runID := "run-notice"
+	if err := store.CreateRun(ctx, db.RunRecord{RunID: runID}); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewRunManager(store, func(string) (llm.Provider, error) { return &llm.MockProvider{Model: "m"}, nil }, NewRunRegistry(), plain.Factory)
+	for _, tc := range []struct {
+		sid  string
+		tail event.Event
+		want bool
+	}{
+		{"answered", &event.AssistantEvent{Content: "done"}, true},
+		{"working", &event.UserEvent{Content: "ctx"}, false},
+	} {
+		_ = store.CreateSession(ctx, db.SessionRecord{RunID: runID, SessionID: tc.sid, Status: db.SessionOngoing})
+		_ = store.AppendEventAtStep(ctx, runID, tc.sid, 1, tc.tail)
+		_ = store.AppendEventAtStep(ctx, runID, tc.sid, 2, &event.SystemEvent{Content: "note", Marker: event.MarkerProviderNotice})
+		got, err := mgr.resumesOnItsOwn(ctx, runID, tc.sid)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: resumesOnItsOwn = %v, %v; want %v", tc.sid, got, err, tc.want)
+		}
+	}
+}
+
 // A session left in a conclude call, waiting for its verifier's verdict (the
 // call has no result; the verifier's events came after it), resumes on its
 // own: a RecoverEvent would end the resumed wait at once. One whose conclude

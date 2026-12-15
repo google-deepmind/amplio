@@ -70,7 +70,7 @@ SAFE_ENV_VALUES = {                        # env values that may appear in logs
 }
 SECRETISH = re.compile(r"KEY|TOKEN|SECRET|PASS|AUTH|CRED|COOKIE|DSN|PRIVATE", re.I)
 NOT_SECRET_VALUES = {"true", "false", "yes", "no", "on", "off", "none", "null", ""}
-URL_CREDS = re.compile(r"(\b[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)[^@\s/]+@")
+URL_CREDS = re.compile(r"(\b[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]*:)[^@\s/]+@")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 STOP_GRACE = int(os.environ.get("AMPLIO_RESTART_STOP_GRACE", 30))   # s per signal step
@@ -167,6 +167,31 @@ def pids_with_env(key, value):
         except (OSError, ValueError, KeyError):
             pass
     return out
+
+
+def data_dir_owner(data_dir):
+    """pid of the process holding amplio's flock on <data_dir>/lock (from /proc/locks), or None."""
+    path = os.path.join(data_dir, "lock")
+    try:
+        ino = os.stat(path).st_ino
+        locks = read("/proc/locks")
+    except OSError:
+        return None
+    for line in locks.splitlines():
+        f = line.split()          # "1: FLOCK ADVISORY WRITE <pid> <dev>:<inode> 0 EOF"; waiters have "->"
+        if len(f) < 6 or f[1] != "FLOCK" or not f[5].endswith(f":{ino}") or not f[4].isdigit():
+            continue
+        try:                      # same inode on another filesystem? Check the pid really has the file open.
+            fds = os.listdir(f"/proc/{f[4]}/fd")
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                if os.readlink(f"/proc/{f[4]}/fd/{fd}") == os.path.realpath(path):
+                    return int(f[4])
+            except OSError:
+                pass
+    return None
 
 
 def resolve_binary(argv0, cwd, env):
@@ -336,8 +361,9 @@ def refuse_unsupported(srv, parent_exe):
             f"use `systemctl {user}restart {unit}` instead. Nothing changed.")
     if srv["parent_comm"] == "go" or "/go-build" in srv["exe_path"] or "/go-build" in parent_exe:
         die(f"server pid {srv['pid']} was started with `go run` (binary {srv['exe_path']}). "
-            f"Its binary is a temporary build that `go run` deletes, so it can't be relaunched; "
-            f"build it (`make build`) and start that binary instead. Nothing changed.")
+            f"Its binary is `go run`'s own build (a temporary file, or a build-cache entry from Go 1.24 "
+            f"on), so a relaunch would bypass `go run`; build it (`make build`) and start that binary "
+            f"instead. Nothing changed.")
 
 
 def tty_of(path):
@@ -516,7 +542,14 @@ def do_build(args, srv, rid, logdir):
             "seconds": round(time.time() - t0), "log": blog}
 
 
+def require_linux():
+    if not os.path.isdir("/proc/self"):
+        die("this tool needs Linux: it reads the server's command line, environment and start time "
+            "from /proc, and this system has no /proc/self. Nothing changed.")
+
+
 def foreground(args):
+    require_linux()
     data_dir = os.path.realpath(os.path.expanduser(
         args.data_dir or os.environ.get("AMPLIO_DATA_DIR") or "~/.amplio"))
     srv = describe_server(data_dir)
@@ -606,6 +639,7 @@ class Worker:
         s = state
         self.s, self.srv = s, s["srv"]
         self.env = None
+        self.dropped = []           # --unset names the old server had (set by load_env)
         self.data_dir, self.caller, self.log = s["data_dir"], s["caller"], s["log"]
         self.binary = self.srv["binary"]
         self.rdir = os.path.join(self.data_dir, "restart")
@@ -630,6 +664,7 @@ class Worker:
         env = {k: v for k, v in cur.items() if k not in self.s["unset"] and k != "AMPLIO_RESTART_LAUNCH"}
         env.update(self.s.get("sets") or {})
         self.env = env
+        self.dropped = sorted(k for k in cur if k in self.s["unset"])
 
     def say(self, msg):
         print(f"{_dt.datetime.now().strftime('%H:%M:%S')} {REDACT(msg)}", flush=True)
@@ -670,7 +705,8 @@ class Worker:
                 evs = api(self.old_info, f"/api/runs/{run}/sessions/{sess}/events{q}", timeout=20)
                 for e in evs or []:
                     ev = e.get("event", {})
-                    if ev.get("type") == "tool_result" and self.log in json.dumps(ev.get("content")):
+                    content = json.dumps(ev.get("content"), ensure_ascii=False)  # non-ASCII log paths
+                    if ev.get("type") == "tool_result" and self.log in content:
                         self.say(f"amplio saved the tool result ({time.time() - t0:.1f}s)")
                         return
             except Exception as e:  # noqa: BLE001
@@ -755,8 +791,9 @@ class Worker:
                     f = proc_stat(shell)
                     if f[8] == f[5]:
                         break
-                    if self.foreign_server():
-                        raise Supervised(self.foreign_server())
+                    fp = self.foreign_server()
+                    if fp:
+                        raise Supervised(fp)
                     time.sleep(0.2)
                 f = proc_stat(shell)
                 if f[8] != f[5]:
@@ -790,7 +827,7 @@ class Worker:
 
     def wait_up(self, mark, mode, launcher):
         t0 = time.time()
-        seen = None
+        seen = owner = None
         while time.time() - t0 < START_TIMEOUT:
             pids = self.server_pids(mark)
             fp = self.foreign_server()
@@ -801,12 +838,19 @@ class Worker:
             if pids:
                 if seen not in pids:
                     seen = pids[0]
-            elif seen:
-                return None, "the new server exited during startup", None
-            elif (not os.path.exists(launcher) and time.time() - t0 > 1.5
-                  and not pids_with_env("AMPLIO_RESTART_LAUNCH", mark)):
-                # __exec deletes the spec first thing, so it ran, and the server is already gone.
-                return None, "the new server exited immediately", None
+            elif seen or (not os.path.exists(launcher) and time.time() - t0 > 1.5
+                          and not pids_with_env("AMPLIO_RESTART_LAUNCH", mark)):
+                # Ours is gone (__exec deletes the spec first thing, so it did run). If another
+                # process owns the data dir, ours lost it to a slow-starting server from a loop or
+                # supervisor: wait for that one (foreign_server() above) instead of failing.
+                held = data_dir_owner(self.data_dir)
+                if not held:
+                    return None, ("the new server exited during startup" if seen
+                                  else "the new server exited immediately"), None
+                if held != owner:
+                    owner = held
+                    self.say(f"the new server exited: pid {held} ({self.comm(held)}) owns the data dir; "
+                             f"waiting for its server to come up")
             elif time.time() - t0 > 20:
                 if mode == "pane":
                     if os.path.exists(launcher):
@@ -826,6 +870,8 @@ class Worker:
                 except Exception:  # noqa: BLE001
                     pass
             time.sleep(0.3)
+        if owner and data_dir_owner(self.data_dir) == owner:
+            raise Supervised(owner)
         return None, f"no answer from the new server within {START_TIMEOUT}s", None
 
     @staticmethod
@@ -1001,11 +1047,12 @@ class Worker:
         if not self.stop(pid, st, "old server"):
             return self.finish("FAILED", f"could not stop server pid {pid}")
         try:
-            if self.foreign_server():
-                raise Supervised(self.foreign_server())
+            fp = self.foreign_server()
+            if fp:
+                raise Supervised(fp)
             return self.relaunch(pid, new_binary, prev)
         except Supervised as e:
-            return self.supervised(pid, int(str(e)))
+            return self.supervised(pid, e.args[0])
 
     def supervised(self, old_pid, fpid):
         """Something else restarted the server (a shell loop around `amplio serve`, a
@@ -1021,15 +1068,26 @@ class Worker:
             except Exception:  # noqa: BLE001
                 time.sleep(0.5)
                 info = read_server_json(self.data_dir) or info
+        asked = ((["--build"] if self.s.get("build") else [])
+                 + (["--set " + ", ".join(self.s["sets"])] if self.s.get("sets") else [])
+                 + (["--unset " + ", ".join(self.dropped)] if self.dropped else []))
         self.problems.append(f"the server was brought back as pid {fpid} by something other than "
                              f"amplio-restart (its parent: {self.parent_desc(fpid)}), probably a loop or "
-                             f"supervisor around `amplio serve`; --build, --set and --unset may not apply")
+                             f"supervisor around `amplio serve`"
+                             + (f"; it may not have picked up {'; '.join(asked)}" if asked else ""))
         down = time.time() - self.t_stop
         detail = f"pid {old_pid}→{fpid}, down {down:.1f}s, relaunched by its own supervisor"
         if ok:
             return self.finish("restarted WITH PROBLEMS", detail, {"old_pid": old_pid, "new_pid": fpid,
                                "down_s": round(down, 1), "mode": "supervisor"})
         return self.finish("FAILED", detail + "; it does not answer /api/about")
+
+    @staticmethod
+    def comm(pid):
+        try:
+            return read(f"/proc/{pid}/comm").strip()
+        except OSError:
+            return "?"
 
     @staticmethod
     def parent_desc(pid):

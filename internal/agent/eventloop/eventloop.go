@@ -407,7 +407,7 @@ func (a *EventLoopAgent) reconcileResume(ctx context.Context, sess *db.SessionRe
 	// without a redundant LLM call (which would also be rejected for a trailing
 	// assistant message). (Orphans, if any, made the tail a tool result instead,
 	// so this and the repair above are mutually exclusive.)
-	if tail := tailAssistantAtRest(events); tail != nil {
+	if tail, i := tailAssistantAtRest(events); tail != nil {
 		if a.cfg.Interactive {
 			// Chatbot finished its reply but crashed before parking. Go idle and
 			// wait for the next message (handled by the caller's wait); do NOT
@@ -477,12 +477,12 @@ func (a *EventLoopAgent) reconcileResume(ctx context.Context, sess *db.SessionRe
 		// Where only the conclude tool concludes, the reply gets its note
 		// instead (replies.go), which makes the tail a user event too.
 		if a.requiresConclude() {
-			if err := a.answerReply(ctx, events[:len(events)-1]); err != nil {
+			if err := a.answerReply(ctx, events[:i]); err != nil {
 				return false, rp, err
 			}
 			return false, resumePoint{needsAdvance: true}, nil
 		}
-		done, cErr := a.plainReply(ctx, events[:len(events)-1], tail.Content, events[len(events)-1].Step)
+		done, cErr := a.plainReply(ctx, events[:i], tail.Content, events[i].Step)
 		if cErr != nil {
 			return false, rp, fmt.Errorf("resume at-rest conclusion: %w", cErr)
 		}
@@ -573,17 +573,15 @@ func refusalError(stopReason, category, explanation string) error {
 	return err
 }
 
-// tailAssistantAtRest returns the trailing event iff it is a no-tool
-// AssistantEvent (the "natural rest" predicate). events must be ordered.
-func tailAssistantAtRest(events []db.EventRecord) *event.AssistantEvent {
-	if len(events) == 0 {
-		return nil
+// tailAssistantAtRest returns the trailing event and its index iff it is a
+// no-tool AssistantEvent (the "natural rest" predicate). Provider notices after
+// it don't count (db.WithoutTrailingNotices). events must be ordered.
+func tailAssistantAtRest(events []db.EventRecord) (*event.AssistantEvent, int) {
+	events = db.WithoutTrailingNotices(events)
+	if n := len(events); n > 0 && event.IsNoToolAssistant(events[n-1].Event) {
+		return events[n-1].Event.(*event.AssistantEvent), n - 1
 	}
-	last := events[len(events)-1].Event
-	if event.IsNoToolAssistant(last) {
-		return last.(*event.AssistantEvent)
-	}
-	return nil
+	return nil, -1
 }
 
 // outputLimitNudgesFromHistory reconstructs the retry budget from durable

@@ -104,3 +104,32 @@ func TestEventLoop_ProviderNoticeKeepsHistoryAppendOnly(t *testing.T) {
 		t.Errorf("request 2 continues with %s %.40q, want the noticed assistant turn", got.Role, got.Content)
 	}
 }
+
+// A provider notice after the final reply doesn't hide it from crash recovery:
+// the agent resumes at rest and concludes without calling the LLM.
+func TestEventLoop_ResumeAtRestBehindProviderNotice(t *testing.T) {
+	store, runID, registry := testSetup(t)
+	ctx := t.Context()
+
+	_ = store.CreateSession(ctx, db.SessionRecord{RunID: runID, SessionID: "agent", Status: db.SessionOngoing})
+	_ = store.AppendEventAtStep(ctx, runID, "agent", 1, &event.AssistantEvent{Content: "final answer"})
+	seedResumeStep(t, store, runID, "agent")
+	_ = store.AppendEventAtStep(ctx, runID, "agent", 2,
+		&event.SystemEvent{Content: "thinking left out", Marker: event.MarkerProviderNotice})
+
+	mock := &llm.MockProvider{Model: "test", Responses: []llm.Response{{Content: "SHOULD NOT BE CALLED"}}}
+	ag := newT(testCfg{
+		RunID: runID, SessionID: "agent", LLM: mock, Store: store,
+		Registry: registry, Tools: []*tool.Tool{}, Workspace: plain.New("/tmp"),
+	})
+	if err := ag.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if mock.CallCount() != 0 {
+		t.Errorf("LLM called %d times, want 0 (at-rest finalize)", mock.CallCount())
+	}
+	if sess, _ := store.GetSession(ctx, runID, "agent"); sess.Status != db.SessionConcluded {
+		t.Errorf("status: %q, want concluded", sess.Status)
+	}
+}

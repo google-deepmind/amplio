@@ -171,7 +171,9 @@ func NewRunManager(store db.Store, newProvider ProviderFactory, runReg *RunRegis
 }
 
 // providerFor returns the (cached) provider for an LLM spec, building it on first
-// use. Providers are stateless and safe to share across runs and sessions.
+// use. Providers are safe to share across runs and sessions: what one keeps
+// per session is keyed by llm.Request.SessionID, and lives as long as this
+// process.
 func (m *RunManager) providerFor(spec string) (llm.Provider, error) {
 	m.providerMu.Lock()
 	defer m.providerMu.Unlock()
@@ -783,16 +785,17 @@ func (m *RunManager) recoverFacts(ctx context.Context, runID, sessionID string, 
 
 // resumesOnItsOwn reports whether the session's current context ends in
 // something its next life finishes without being told it was resumed: a
-// no-tool AssistantEvent tail (the prior life produced its final reply but
-// never flipped status: the marker would force a redundant LLM round-trip),
-// or a conclude call still waiting for its result (db.OpenConclude: the
-// resumed call waits for its verdict, which the marker would cut short).
+// no-tool AssistantEvent tail, provider notices after it aside (the prior life
+// produced its final reply but never flipped status: the marker would force a
+// redundant LLM round-trip), or a conclude call still waiting for its result
+// (db.OpenConclude: the resumed call waits for its verdict, which the marker
+// would cut short).
 func (m *RunManager) resumesOnItsOwn(ctx context.Context, runID, sessionID string) (bool, error) {
 	events, err := m.store.GetEvents(ctx, runID, sessionID, db.EventFilter{CurrentContextOnly: true})
 	if err != nil {
 		return false, err
 	}
-	events = db.KnownEvents(events)
+	events = db.WithoutTrailingNotices(db.KnownEvents(events))
 	if len(events) == 0 {
 		return false, nil
 	}

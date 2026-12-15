@@ -137,7 +137,7 @@ func IsRecordOnly(evt event.Event) bool {
 	case *event.VerifyEvent:
 		return !isVerifierOutcome(e) && e.Action != event.VerifyWithdrawn
 	case *event.SystemEvent:
-		return e.Marker == event.MarkerProviderNotice
+		return IsProviderNotice(e)
 	case *event.ToolResultEvent, *event.UnknownEvent, *event.LoopEvent:
 		return true
 	}
@@ -287,6 +287,24 @@ func KnownEvents(recs []EventRecord) []EventRecord {
 		}
 	}
 	return out
+}
+
+// IsProviderNotice reports a provider's note on how it served a request
+// (llm.Response.Notice), which a session records after the turn it came with.
+func IsProviderNotice(evt event.Event) bool {
+	e, ok := evt.(*event.SystemEvent)
+	return ok && e.Marker == event.MarkerProviderNotice
+}
+
+// WithoutTrailingNotices returns recs without the provider notices at their
+// end, for readers of the stream's tail: a notice after a final reply leaves
+// the stream at rest.
+func WithoutTrailingNotices(recs []EventRecord) []EventRecord {
+	n := len(recs)
+	for n > 0 && IsProviderNotice(recs[n-1].Event) {
+		n--
+	}
+	return recs[:n]
 }
 
 // OpenConclude returns the conclude call of the agent's latest turn if that

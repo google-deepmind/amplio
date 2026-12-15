@@ -68,6 +68,9 @@ type provider struct {
 	// drop_block remedy needs (see stale_thinking.go).
 	adaptive bool
 	// recoveries maps session ID → *recovery, for sessions that needed one.
+	// It and dropBlockRefused live in memory, per process and per spec (the
+	// server builds one provider per spec), so a restart forgets them and a
+	// session recovers again from its next rejected request.
 	recoveries sync.Map
 	// dropBlockRefused is set once the backend rejects the drop_block beta.
 	dropBlockRefused atomic.Bool

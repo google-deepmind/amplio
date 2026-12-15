@@ -85,7 +85,8 @@ type Request struct {
 	MaxTokens        int
 	Temperature      *float64 // nil = provider default
 	// SessionID, when set, is used by the provider for cache/routing affinity
-	// (Anthropic-on-Vertex sends it as X-Vertex-Ai-Session-Id). See
+	// (Anthropic-on-Vertex sends it as X-Vertex-Ai-Session-Id) and to key what
+	// it remembers per session (Anthropic: stale_thinking.go). See
 	// https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/prompt-caching#use_prompt_caching_with_the_global_endpoint
 	SessionID string
 }

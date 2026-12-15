@@ -36,13 +36,14 @@ import (
 // Recovery is per session and sticky:
 //  1. with adaptive thinking, ask the API to drop such blocks itself (the
 //     prefix_mismatch_behavior=drop_block beta);
-//  2. otherwise, or if the API refuses that, leave out the blocks the rejected
-//     request carried: first those of settled turns (before the last user
-//     message), then all of them.
+//  2. otherwise, or if the API refuses that, leave out every block the
+//     rejected request carried. Keeping some rarely helps: a change makes
+//     every block after it stale, and the blocks sent must be an unbroken run.
 //
 // Blocks written after recovery are replayed as usual.
 //
 // https://platform.claude.com/docs/en/build-with-claude/extended-thinking#preserving-thinking-blocks
+// https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
 
 // staleThinkingPhrase is the part of the 400's message the docs say to match;
 // the rest may change.
@@ -58,6 +59,9 @@ func isStaleThinking(err error) bool {
 }
 
 // isDropBlockRefused reports the API rejecting the drop_block setting itself.
+// The stale-thinking 400 names block_binding as well: coming back to a request
+// that sent the setting, it means the setting didn't reach the API, so it
+// counts as a refusal.
 func isDropBlockRefused(err error) bool {
 	apiErr, ok := invalidRequest(err)
 	return ok && (strings.Contains(apiErr.RawJSON(), "block_binding") || strings.Contains(apiErr.RawJSON(), dropBlockBeta))
@@ -195,17 +199,12 @@ func (p *provider) escalate(session string, rec *recovery, tried remedy, msgs []
 	case refused:
 		p.dropBlockRefused.Store(true)
 		r.dropBlock = false
-		if r.stale = withBlocks(r.stale, msgs, settledCut(msgs)); len(r.stale) == len(tried.stale) {
-			r.stale = withBlocks(r.stale, msgs, len(msgs))
-		}
+		r.stale = withBlocks(r.stale, msgs)
 	case p.adaptive && !r.dropBlock && !p.dropBlockRefused.Load():
 		r.dropBlock = true
 	default:
 		n := len(r.stale)
-		if r.stale = withBlocks(r.stale, msgs, settledCut(msgs)); len(r.stale) == n {
-			r.stale = withBlocks(r.stale, msgs, len(msgs))
-		}
-		if len(r.stale) == n {
+		if r.stale = withBlocks(r.stale, msgs); len(r.stale) == n {
 			return rec, false
 		}
 	}
@@ -216,21 +215,11 @@ func (p *provider) escalate(session string, rec *recovery, tried remedy, msgs []
 	return rec, true
 }
 
-// settledCut is the index of the last user message: turns before it are done.
-func settledCut(msgs []llm.Message) int {
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == llm.RoleUser {
-			return i
-		}
-	}
-	return 0
-}
-
-// withBlocks returns stale plus the keys of the thinking blocks in msgs[:end],
-// as a new map when anything is added.
-func withBlocks(stale map[blockKey]struct{}, msgs []llm.Message, end int) map[blockKey]struct{} {
+// withBlocks returns stale plus the keys of the thinking blocks in msgs, as a
+// new map when anything is added.
+func withBlocks(stale map[blockKey]struct{}, msgs []llm.Message) map[blockKey]struct{} {
 	var out map[blockKey]struct{}
-	for _, m := range msgs[:end] {
+	for _, m := range msgs {
 		for _, b := range thinkingBlocks(m.ProviderExtra) {
 			k := keyOf(b)
 			if _, ok := stale[k]; ok {

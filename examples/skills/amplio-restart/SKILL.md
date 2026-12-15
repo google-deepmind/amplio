@@ -12,7 +12,8 @@ license: Apache-2.0
 # amplio-restart: restart the server you run in
 
 The tool is `scripts/amplio-restart` in this skill's directory. The operator may
-have put it on `PATH` as `amplio-restart`; if not, run it by its full path.
+have put it on `PATH` as `amplio-restart`; if not, run it by its full path. It
+works on Linux only: it reads the running server from `/proc`.
 
 You cannot stop the server yourself: that would end your own tool call. So
 `amplio-restart` only runs checks, starts a detached worker, and returns. Once
@@ -53,11 +54,15 @@ and stop there.
    **in the same turn**:
    ```bash
    amplio-restart --reason "operator asked: <why>"
-   # build the server's source checkout first (give the bash call a long timeout):
+   # build the server's source checkout first; give this bash call a timeout of
+   # at least 900 s, the build's own limit (--build-timeout):
    amplio-restart --build --reason "..."
    # change environment variables in the relaunched server:
    amplio-restart --set NAME=VALUE --unset OTHER --test-llms --reason "..."
    ```
+   The bash result lists the detached worker as still running in its BACKGROUND
+   note. Leave it alone: it is the restart, and killing it can leave the server
+   down.
 3. **Read the result.** After the restart you are resumed, then you get one message
    starting with `amplio-restart:`:
    - `restarted`: done. Pass on pid old→new, downtime, sessions resumed, version.

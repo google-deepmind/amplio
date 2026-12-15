@@ -70,7 +70,8 @@ real_untouched(){ [ "$REAL_PID" = none ] || [ "$(awk '{print $22}' /proc/$REAL_P
 
 cleanup(){
   local p; p=$(sj pid); [ -n "$p" ] && alive "$p" && kill -INT "$p" && sleep 2
-  for p in $(pgrep -f "$B/amplio" ; pgrep -f -- "--listen 127.0.0.1:$PORT"); do kill -INT "$p" 2>/dev/null; done
+  for p in $(pgrep -f "$B/amplio" ; pgrep -f -- "--listen 127.0.0.1:$PORT"; pgrep -f "$WORK/standby.py"); do kill -INT "$p" 2>/dev/null; done
+  [ -n "${UNIT:-}" ] && { systemctl --user stop "$UNIT"; systemctl --user reset-failed "$UNIT"; } 2>/dev/null
   tmux -S "$SOCK" kill-server 2>/dev/null
   if [ $KEEP = 0 ]; then rm -rf "$WORK"; else echo "kept $WORK"; fi
 }
@@ -78,8 +79,8 @@ trap cleanup EXIT
 
 # ---------------------------------------------------------------- setup
 cp "$GOOD_BIN" "$B/amplio"; chmod 750 "$B/amplio"
-write_config(){   # $1 = run llms, as the body of a TOML list
-  local sys=${LLM:-$DEAD_LLM}
+write_config(){   # $1 = run llms, as the body of a TOML list; $2 = system model (default: $LLM)
+  local sys=${2:-${LLM:-$DEAD_LLM}}
   cat > "$D/config.toml" <<EOF
 system_llm_hq   = '$sys'
 system_llm_fast = '$sys'
@@ -179,7 +180,7 @@ check "T3 second restart refused (exit 2)" bash -c "[ $rc = 2 ] && grep -q 'alre
 # ---------------------------------------------------------------- T4 server changed under the worker
 log "T4: server replaced while the worker waits -> worker must not touch the new one"
 kill -INT "$OLD"; for _ in $(seq 50); do alive "$OLD" || break; sleep 0.2; done
-( cd "$B" && AMPLIO_DATA_DIR=$D setsid ./amplio serve --listen 127.0.0.1:$PORT >"$WORK/manual.out" 2>&1 & )
+( umask 0022; cd "$B" && AMPLIO_DATA_DIR=$D setsid ./amplio serve --listen 127.0.0.1:$PORT >"$WORK/manual.out" 2>&1 & )
 wait_up; MAN=$(sj pid)
 rm -f "$WORK/pause"; wait_result "$WORK/m3" 60
 echo "    $(res status): $(res detail)"
@@ -255,14 +256,18 @@ if [ -n "$SRC" ] || [ -n "$NEW_BIN" ]; then
   # T9: a detached server (no tmux parent) is relaunched detached automatically
   touch "$WORK/m9"; "$RESTART" --data-dir "$D" --no-session >/dev/null; wait_result "$WORK/m9" 120
   check "T9 restart of a detached server -> detached ($(res status))" bash -c "grep -q '^restarted' <<<'$(res status)' && [ '$(res mode)' = detached ]"
-  log "T21: in-place --build that writes the binary 0700 keeps the old mode"
-  P21=$(sj pid); chmod 751 "$B/amplio"; mkdir -p "$B/cmd/amplio"
-  printf 'build:\n\tcp %s amplio.new && chmod 700 amplio.new && mv amplio.new amplio\n' "$NEW_BIN" > "$B/Makefile"
-  touch "$WORK/m21"; "$RESTART" --data-dir "$D" --no-session --build >/dev/null; wait_result "$WORK/m21" 120
-  check "T21 binary mode kept (751) after an in-place build ($(res status))" bash -c "[ \$(stat -c %a $B/amplio) = 751 ] && grep -q '^restarted' <<<'$(res status)'"
-  rm -rf "$B/Makefile" "$B/cmd"
   check "T9 detached output file is private (0600)" bash -c "[ \$(stat -c %a \$(ls -t $D/logs/serve-*.out | head -1)) = 600 ]"
 fi
+
+# ---------------------------------------------------------------- T21 in-place --build: binary mode and umask
+log "T21: in-place --build that writes the binary 0700 keeps the old mode; make runs with the server's umask"
+U21=$(awk '/^Umask:/{print $2}' "/proc/$(sj pid)/status"); WANT21=$(printf '%o' $(( 0666 & ~0$U21 )))
+chmod 751 "$B/amplio"; mkdir -p "$B/cmd/amplio"
+printf 'build:\n\tcp amplio amplio.new && chmod 700 amplio.new && mv amplio.new amplio\n\techo built > side.txt\n' > "$B/Makefile"
+touch "$WORK/m21"; "$RESTART" --data-dir "$D" --no-session --build >/dev/null; rc21=$?; wait_result "$WORK/m21" 120; w21=$?
+check "T21 binary mode kept (751) after an in-place build ($(res status))" bash -c "[ $rc21 = 0 ] && [ $w21 = 0 ] && [ \$(stat -c %a $B/amplio) = 751 ] && grep -q '^restarted' <<<'$(res status)'"
+check "T21 make ran with the server's umask $U21 (side file $WANT21, not the worker's 600)" bash -c "[ '$U21' != 0077 ] && [ \$(stat -c %a $B/side.txt) = $WANT21 ]"
+rm -rf "$B/Makefile" "$B/cmd" "$B/side.txt"
 
 # ---------------------------------------------------------------- T10 redaction
 log "T10: no secrets in logs/results"
@@ -325,17 +330,18 @@ check "T16 --check hides a known secret value in a non-secret --set" bash -c "gr
 
 # ---------------------------------------------------------------- T17 serve process vs marked children
 log "T17: the worker tracks amplio serve itself, not children that inherit the launch marker"
-out=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$RESTART" <<'EOF2'
+out=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$RESTART" "t17-$PORT" <<'EOF2'
 import importlib.machinery, importlib.util, os, subprocess, sys, time
+mark = sys.argv[2]
 loader = importlib.machinery.SourceFileLoader("ar", sys.argv[1])
 spec = importlib.util.spec_from_loader("ar", loader); ar = importlib.util.module_from_spec(spec); loader.exec_module(ar)
 # fake "server": argv has `serve`; it spawns a child that also says `serve` and has the marker
 parent = subprocess.Popen([sys.executable, "-c",
     "import subprocess,sys,time; subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)','serve']); time.sleep(30)",
-    "serve"], env=dict(os.environ, AMPLIO_RESTART_LAUNCH="t17-mark"))   # marker on the server only, as the launcher does
+    "serve"], env=dict(os.environ, AMPLIO_RESTART_LAUNCH=mark))   # marker on the server only, as the launcher does
 time.sleep(1.0)
-marked = ar.pids_with_env("AMPLIO_RESTART_LAUNCH", "t17-mark")
-got = ar.Worker.server_pids("t17-mark")
+marked = ar.pids_with_env("AMPLIO_RESTART_LAUNCH", mark)
+got = ar.Worker.server_pids(mark)
 parent.kill()
 for p in marked:
     try: os.kill(p, 9)
@@ -361,12 +367,19 @@ out=$("$RESTART" --data-dir "$D" --check 2>&1); rc=$?
 check "T18 --check accepts it (exit 0)" [ $rc = 0 ]
 if command -v systemd-run >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
   log "T18b: a server run as a systemd --user service is refused"
-  stop_server; UNIT=amplio-restart-test-$PORT
+  # The unit gets only --setenv variables, so no model credentials: run it on the dead model.
+  stop_server; UNIT=amplio-restart-test-$PORT; write_config "'$DEAD_LLM'" "$DEAD_LLM"
   systemd-run --user --quiet --unit="$UNIT" --working-directory="$B" --setenv=AMPLIO_DATA_DIR="$D" \
-    "$B/amplio" serve --listen 127.0.0.1:$PORT; wait_up
-  out=$("$RESTART" --data-dir "$D" --no-session 2>&1); rc=$?; echo "    rc=$rc: $(head -c 200 <<<"$out")"
-  check "T18b refused (exit 1, names the unit and systemctl), server untouched" bash -c "[ $rc = 1 ] && grep -q \"systemctl --user restart $UNIT.service\" <<<\"\$0\" && kill -0 $(sj pid)" "$out"
-  systemctl --user stop "$UNIT" 2>/dev/null; for _ in $(seq 50); do [ -f "$D/server.json" ] || break; sleep 0.2; done
+    "$B/amplio" serve --listen 127.0.0.1:$PORT
+  if wait_up; then
+    out=$("$RESTART" --data-dir "$D" --no-session 2>&1); rc=$?; echo "    rc=$rc: $(head -c 200 <<<"$out")"
+    check "T18b refused (exit 1, names the unit and systemctl), server untouched" bash -c "[ $rc = 1 ] && grep -q \"systemctl --user restart $UNIT.service\" <<<\"\$0\" && kill -0 $(sj pid)" "$out"
+  else
+    bad "T18b the systemd unit did not start: $(journalctl --user -u "$UNIT" -n 3 --no-pager 2>&1 | tail -2)"
+  fi
+  systemctl --user stop "$UNIT" 2>/dev/null; systemctl --user reset-failed "$UNIT" 2>/dev/null
+  for _ in $(seq 50); do [ -f "$D/server.json" ] || break; sleep 0.2; done
+  if [ -n "$LLM" ]; then write_config "'$LLM'"; fi
   start_with
 else
   log "T18b skipped: no systemd --user here"
@@ -382,11 +395,99 @@ log "T20: server under a shell loop in the pane: the loop restarts it; amplio-re
 stop_server
 tmux -S "$SOCK" send-keys -t t "cd $B && while :; do AMPLIO_DATA_DIR=$D ./amplio serve --listen 127.0.0.1:$PORT; sleep 1; done" Enter
 wait_up; P20=$(sj pid); touch "$WORK/m20"
-"$RESTART" --data-dir "$D" --no-session >/dev/null; wait_result "$WORK/m20" 120
+"$RESTART" --data-dir "$D" --no-session --set T20_FLAG=on >/dev/null; wait_result "$WORK/m20" 120
 N20=$(pgrep -fc -- "serve --listen 127.0.0.1:$PORT")
-echo "    $(res status): $(res detail)  (serve processes now: $N20)"
-check "T20 server back, exactly one, result says how" bash -c "grep -q '^restarted' <<<'$(res status)' && [ '$(sj pid)' != '$P20' ] && kill -0 $(sj pid) && [ $N20 = 1 ] && curl -sf http://127.0.0.1:$PORT/api/about >/dev/null"
-tmux -S "$SOCK" send-keys -t t C-c; sleep 0.3; tmux -S "$SOCK" send-keys -t t C-c
+echo "    $(res status): $(res detail)  (serve processes now: $N20)"; echo "    $(res problems)"
+check "T20 server back, exactly one" bash -c "grep -q '^restarted' <<<'$(res status)' && [ '$(sj pid)' != '$P20' ] && kill -0 $(sj pid) && [ $N20 = 1 ] && curl -sf http://127.0.0.1:$PORT/api/about >/dev/null"
+check "T20 result says a supervisor brought it back, and names the --set it may have missed (only that)" bash -c "[ '$(res mode)' = supervisor ] && grep -q 'something other than amplio-restart' <<<\"\$0\" && grep -q 'may not have picked up --set T20_FLAG' <<<\"\$0\" && ! grep -q -- '--build' <<<\"\$0\"" "$(res problems)"
+# Ctrl-C stops the server (a clean exit, so the loop goes on to its sleep); a second one ends the loop.
+tmux -S "$SOCK" send-keys -t t C-c
+for _ in $(seq 100); do pgrep -f -- "serve --listen 127.0.0.1:$PORT" >/dev/null || break; sleep 0.1; done
+tmux -S "$SOCK" send-keys -t t C-c; sleep 1.5
+
+# ---------------------------------------------------------------- T23 a slow server from a supervisor takes the data dir first
+log "T23: a stand-in supervisor's server owns the data dir but takes 4s to come up -> wait for it, no FAILED, no rollback"
+# Like a loop's next \`amplio serve\`: it takes the data-dir lock as soon as the old server lets go, and
+# writes server.json (and answers) only 4s later. The relaunch dies on the lock meanwhile.
+cat > "$WORK/standby.py" <<'EOF2'
+import fcntl, http.server, json, os, sys, time
+d, port = sys.argv[2], int(sys.argv[3])
+fd = os.open(f"{d}/lock", os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+time.sleep(4)
+class About(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
+        self.wfile.write(b'{"commit":"standby"}')
+    def log_message(self, *a): pass
+srv = http.server.HTTPServer(("127.0.0.1", port), About)
+with open(f"{d}/server.json", "w") as f:
+    json.dump({"pid": os.getpid(), "addr": f"http://127.0.0.1:{port}", "token": "standby"}, f)
+srv.serve_forever()
+EOF2
+start_with; PORT23=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+( setsid python3 "$WORK/standby.py" serve "$D" "$PORT23" >"$WORK/standby.out" 2>&1 & ); sleep 0.5
+SB23=$(pgrep -f "^python3 $WORK/standby.py")
+cp "$B/amplio" "$B/amplio.t23" && mv "$B/amplio.t23" "$B/amplio"; rm -f "$B/amplio.failed"; SUM23=$(sha1sum < "$B/amplio")
+touch "$WORK/m23"; "$RESTART" --data-dir "$D" --no-session >/dev/null; wait_result "$WORK/m23" 120
+N23=$(pgrep -fc -- "serve --listen 127.0.0.1:$PORT")
+echo "    $(res status): $(res detail)"; echo "    $(res problems)"
+check "T23 reported as restarted by something else (supervisor), not FAILED / ROLLED BACK" bash -c "[ '$(res status)' = 'restarted WITH PROBLEMS' ] && [ '$(res mode)' = supervisor ] && [ '$(res new_pid)' = '$SB23' ] && grep -q 'owns the data dir' '$(res log)'"
+check "T23 no rollback: the new binary is still in place, no .failed" bash -c "[ \"\$(sha1sum < $B/amplio)\" = '$SUM23' ] && [ ! -e $B/amplio.failed ]"
+check "T23 no flags given, so none named as missed" bash -c "! grep -q 'may not have picked up' <<<\"\$0\"" "$(res problems)"
+check "T23 our own relaunch is not left running" [ "$N23" = 0 ]
+kill "$SB23"
+
+# ---------------------------------------------------------------- T24-T26 small units
+log "T24: a password in a URL with an empty user name (redis://:pw@host) is redacted"
+out=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$RESTART" <<'EOF2'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("ar", sys.argv[1])
+spec = importlib.util.spec_from_loader("ar", loader); ar = importlib.util.module_from_spec(spec); loader.exec_module(ar)
+ar.seed_redactor({"REDIS_URL": "redis://:t24-redis-pw@cache:6379/0"})
+print(ar.REDACT("~ REDIS_URL: redis://:t24-other-pw@cache:6379/0; pw t24-redis-pw"))
+EOF2
+)
+echo "    $out"
+check "T24 both the generic URL rule and the env value hide the password" bash -c "grep -q 'redis://:<redacted>@cache' <<<\"\$0\" && ! grep -q 't24-' <<<\"\$0\"" "$out"
+
+log "T25: the worker recognises its saved tool result when the log path is not ASCII"
+out=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$RESTART" <<'EOF2'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("ar", sys.argv[1])
+spec = importlib.util.spec_from_loader("ar", loader); ar = importlib.util.module_from_spec(spec); loader.exec_module(ar)
+w = ar.Worker.__new__(ar.Worker)
+w.caller, w.old_info, w.notes = {"run": "r", "session": "s"}, {}, []
+w.log = "/tmp/données/logs/restart-1.log"
+def api(info, path, *a, **k):
+    if path == "/api/runs/r":
+        return {"sessions": [{"session_id": "s", "current_step": 9}]}
+    return [{"event": {"type": "tool_result", "content": [{"text": "  log: " + w.log}]}}]
+ar.api, ar.RESULT_WAIT = api, 3
+w.wait_for_result()
+print("missed" if w.notes else "seen")
+EOF2
+)
+echo "    $(tail -1 <<<"$out")"
+check "T25 tool result with a non-ASCII log path seen" [ "$(tail -1 <<<"$out")" = seen ]
+
+log "T26: without /proc/self it says it needs Linux and does nothing"
+out=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$RESTART" "$D" 2>&1 <<'EOF2'
+import importlib.machinery, importlib.util, os, sys
+loader = importlib.machinery.SourceFileLoader("ar", sys.argv[1])
+spec = importlib.util.spec_from_loader("ar", loader); ar = importlib.util.module_from_spec(spec); loader.exec_module(ar)
+isdir = os.path.isdir
+os.path.isdir = lambda p: False if p == "/proc/self" else isdir(p)
+sys.argv = ["amplio-restart", "--data-dir", sys.argv[2], "--check"]
+try:
+    ar.main()
+    print("rc=0")
+except SystemExit as e:
+    print(f"rc={e.code}")
+EOF2
+)
+echo "    $(head -c 200 <<<"$out")"
+check "T26 refused with exit 1 and a clear message" bash -c "grep -q 'needs Linux' <<<\"\$0\" && grep -q '^rc=1$' <<<\"\$0\"" "$out"
 
 check "REAL server untouched (pid $REAL_PID, same start time)" real_untouched
 echo; echo "===== $PASS passed, $FAIL failed ====="; printf '%s\n' "${RESULTS[@]}"

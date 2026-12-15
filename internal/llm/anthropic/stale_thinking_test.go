@@ -29,13 +29,21 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/option"
 )
 
-// staleBody is the 400 the API returns for a block whose prefix changed.
-const staleBody = `{"type":"error","error":{"type":"invalid_request_error","message":"messages.2.content.0: Invalid ` +
-	"`signature` in `thinking`" + ` block. The block is bound to a different conversation. Remove the block, ..."}}`
+// staleBody is the documented 400 for a block whose prefix changed, on a
+// request without the beta header: it names block_binding and the beta, as a
+// refusal does.
+const staleBody = `{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid ` +
+	"`signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set " +
+	"`thinking.block_binding.prefix_mismatch_behavior` to \\\"drop_block\\\". That setting requires the " +
+	"`thinking-binding-controls-2026-08-01` value in the `anthropic-beta` header." + `"}}`
+
+// refusedBody is the documented 400 for block_binding sent without the beta
+// header (or to a backend that doesn't know it).
+const refusedBody = `{"type":"error","error":{"type":"invalid_request_error","message":"thinking.adaptive.block_binding: Extra inputs are not permitted"}}`
 
 // fakeAPI is an Anthropic backend that treats every block signed "old…" as
 // bound to a different conversation. With supportsDropBlock it honours the
-// drop_block beta; without it, it rejects the setting as Vertex does when the
+// drop_block beta; without it, it rejects the setting as the API does when the
 // beta is missing.
 type fakeAPI struct {
 	supportsDropBlock bool
@@ -44,6 +52,7 @@ type fakeAPI struct {
 
 	mu       sync.Mutex
 	bodies   []string
+	betas    []string // each request's anthropic-beta header
 	rejected int
 }
 
@@ -61,12 +70,12 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	dropBlock := strings.Contains(body, `"prefix_mismatch_behavior":"drop_block"`)
 	f.mu.Lock()
 	f.bodies = append(f.bodies, body)
+	beta := r.Header.Get("anthropic-beta")
+	f.betas = append(f.betas, beta)
 	reject := ""
 	switch {
-	case dropBlock && !f.supportsDropBlock:
-		reject = `{"type":"error","error":{"type":"invalid_request_error","message":"thinking.adaptive.block_binding: Extra inputs are not permitted"}}`
-	case dropBlock && !strings.Contains(r.Header.Get("anthropic-beta"), dropBlockBeta):
-		reject = `{"type":"error","error":{"type":"invalid_request_error","message":"block_binding requires the beta header"}}`
+	case dropBlock && (!f.supportsDropBlock || !strings.Contains(beta, dropBlockBeta)):
+		reject = refusedBody
 	case !dropBlock && strings.Contains(body, `"signature":"old`):
 		reject = staleBody
 	}
@@ -94,6 +103,13 @@ func (f *fakeAPI) counts() (requests, rejected int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.bodies), f.rejected
+}
+
+// betaHeaders returns each request's anthropic-beta header, in order.
+func (f *fakeAPI) betaHeaders() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.betas...)
 }
 
 func (f *fakeAPI) lastBody() string {
@@ -191,6 +207,37 @@ func TestStaleThinking_DropBlockWhenAdaptive(t *testing.T) {
 	}
 }
 
+// The beta header goes only on requests that set drop_block: a session's from
+// its retry on, never another session's, and never on the strip path.
+func TestStaleThinking_BetaHeaderOnlyWithDropBlock(t *testing.T) {
+	f := &fakeAPI{supportsDropBlock: true}
+	p := f.provider(t, true)
+	other := []llm.Message{{Role: llm.RoleUser, Content: "hi"}}
+	for _, req := range []llm.Request{
+		{SessionID: "a", Messages: settledHistory()}, // rejected, then retried with drop_block
+		{SessionID: "a", Messages: settledHistory()},
+		{SessionID: "b", Messages: other},
+	} {
+		if _, err := p.Call(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := f.betaHeaders(), []string{"", dropBlockBeta, dropBlockBeta, ""}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("anthropic-beta per request = %q, want %q", got, want)
+	}
+
+	f = &fakeAPI{}
+	p = f.provider(t, false)
+	for range 2 {
+		if _, err := p.Call(t.Context(), llm.Request{SessionID: "a", Messages: settledHistory()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := f.betaHeaders(), []string{"", "", ""}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("strip path: anthropic-beta per request = %q, want %q", got, want)
+	}
+}
+
 func TestStaleThinking_DropBlockRefusedFallsBackToStrip(t *testing.T) {
 	f := &fakeAPI{supportsDropBlock: false}
 	p := f.provider(t, true)
@@ -237,8 +284,9 @@ func TestStaleThinking_KeepsBlocksWrittenAfterRecovery(t *testing.T) {
 	}
 }
 
-// An old block inside the in-flight tool loop: settled turns first, then all.
-func TestStaleThinking_InFlightLoopEscalates(t *testing.T) {
+// An old block inside the in-flight tool loop is left out with the others, in
+// one retry: keeping it would only earn a second rejection.
+func TestStaleThinking_StripsAllBlocksAtOnce(t *testing.T) {
 	f := &fakeAPI{}
 	p := f.provider(t, false)
 	msgs := append(settledHistory(),
@@ -249,28 +297,31 @@ func TestStaleThinking_InFlightLoopEscalates(t *testing.T) {
 	if err != nil || resp.Content != "ok" {
 		t.Fatalf("Stream: got %+v, %v; want ok", resp, err)
 	}
-	if _, rejected := f.counts(); rejected != 2 {
-		t.Errorf("rejected = %d, want 2", rejected)
+	if requests, rejected := f.counts(); requests != 2 || rejected != 1 {
+		t.Errorf("requests=%d rejected=%d, want 2 and 1", requests, rejected)
 	}
 	if !strings.Contains(resp.Notice, "(3 so far)") {
 		t.Errorf("notice = %q, want one notice naming 3 blocks", resp.Notice)
 	}
 }
 
-// With the task as the only user message nothing is settled: go straight to all.
-func TestStaleThinking_AutonomousSkipsEmptyStep(t *testing.T) {
-	f := &fakeAPI{}
-	p := f.provider(t, false)
-	msgs := []llm.Message{
-		{Role: llm.RoleUser, Content: "task"},
-		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "bash", Arguments: `{}`}}, ProviderExtra: thinkingExtra("old-1")},
-		{Role: llm.RoleToolResult, ToolCallID: "c1", Content: "done"},
+// A rejection that leaving out every block didn't cure is returned.
+func TestStaleThinking_GivesUpWithNothingLeftToLeaveOut(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, staleBody)
+	}))
+	t.Cleanup(srv.Close)
+	client := anthropic.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test"), option.WithMaxRetries(0))
+	p := &provider{client: client, model: "m", maxTokens: 1}
+	if _, err := p.Call(t.Context(), llm.Request{SessionID: "s", Messages: settledHistory()}); !isStaleThinking(err) {
+		t.Errorf("err = %v, want the stale-thinking rejection", err)
 	}
-	if _, err := p.Call(t.Context(), llm.Request{SessionID: "s", Messages: msgs}); err != nil {
-		t.Fatal(err)
-	}
-	if requests, rejected := f.counts(); requests != 2 || rejected != 1 {
-		t.Errorf("requests=%d rejected=%d, want 2 and 1 (no retry that strips nothing)", requests, rejected)
+	if requests != 2 {
+		t.Errorf("requests = %d, want 2 (the rejection, then one retry without the blocks)", requests)
 	}
 }
 
@@ -304,17 +355,20 @@ func TestStaleThinking_NoRetryAfterFirstEvent(t *testing.T) {
 }
 
 func TestStaleThinking_OtherErrorsNotRetried(t *testing.T) {
-	for _, msg := range []string{
-		"something else",
+	for _, c := range []struct{ typ, msg string }{
+		{"invalid_request_error", "something else"},
 		// A modified block: same prefix, a different error.
-		"messages.1.content.0: Invalid `signature` in `thinking` block",
+		{"invalid_request_error", "messages.1.content.0: Invalid `signature` in `thinking` block"},
+		// The phrase, on an error of another type.
+		{"api_error", "The block is bound to a different conversation"},
 	} {
+		msg := c.msg
 		var requests int
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requests++
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprintf(w, `{"type":"error","error":{"type":"invalid_request_error","message":%q}}`, msg)
+			fmt.Fprintf(w, `{"type":"error","error":{"type":%q,"message":%q}}`, c.typ, msg)
 		}))
 		client := anthropic.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test"), option.WithMaxRetries(0))
 		p := &provider{client: client, model: "m", maxTokens: 1, adaptive: true}
@@ -359,7 +413,7 @@ func apiError(t *testing.T, p *provider) error {
 
 func TestRemedyStrip_DoesNotMutate(t *testing.T) {
 	msgs := settledHistory()
-	r := remedy{stale: withBlocks(nil, msgs, len(msgs))}
+	r := remedy{stale: withBlocks(nil, msgs)}
 	out := r.strip(msgs)
 	for i := range out {
 		if len(thinkingBlocks(out[i].ProviderExtra)) != 0 {

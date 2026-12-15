@@ -824,7 +824,8 @@ are derived purely from DB state (see the table in
   `Input` first: the call waits for whatever wakes it.
 - **One-shot rest detection.** If the stream tail is already a no-tool
   `AssistantEvent` at resume (crashed after the final reply but before the status
-  flip), finish it as the live loop would (the conclusion checks, then conclude)
+  flip; a provider notice written after the reply doesn't count), finish it as
+  the live loop would (the conclusion checks, then conclude)
   without a redundant LLM call — and [Recover](#recover) skips the `RecoverEvent`
   in this case, as for an open `conclude` call.
 - **The "resumed" marker is the `RecoverEvent`** ([Recover](#recover) only). It is
