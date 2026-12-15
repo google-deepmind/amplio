@@ -190,6 +190,14 @@ func TestLocalZoneName_ByContent(t *testing.T) {
 	if err := os.Symlink("Asia/Tokyo", filepath.Join(zones, "Asia/Pyongyang")); err != nil {
 		t.Fatal(err)
 	}
+	// linkTo is a symlink to target, as macOS's /usr/share/zoneinfo is.
+	linkTo := func(target string) string {
+		link := filepath.Join(t.TempDir(), "zoneinfo")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		return link
+	}
 	tests := []struct {
 		what, local string
 		data        []byte
@@ -204,6 +212,7 @@ func TestLocalZoneName_ByContent(t *testing.T) {
 		{"only a bare name", "Local", tokyo, []string{dir(map[string][]byte{"Japan": tokyo})}, "Japan"},
 		{"the first directory with a match", "Local", tokyo,
 			[]string{t.TempDir() + "/missing", dir(map[string][]byte{"Japan": tokyo}), zones}, "Japan"},
+		{"a zoneinfo dir that is a symlink", "Local", tokyo, []string{linkTo(zones)}, "Asia/Tokyo"},
 		{"no match, UTC all year", "Local", utc, []string{zones}, "UTC"},
 		{"no match, UTC in winter only", "Local", london, []string{zones}, ""},
 		{"no match", "/srv/tz/localtime", tokyo, []string{dir(map[string][]byte{"Europe/Paris": london})}, ""},
