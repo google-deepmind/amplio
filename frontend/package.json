@@ -24,7 +24,7 @@
 		"svelte": "^5.57.3",
 		"svelte-check": "^4.4.6",
 		"typescript": "^6.0.2",
-		"vite": "^8.3.3"
+		"vite": "^8.4.4"
 	},
 	"dependencies": {
 		"dompurify": "^3.5.0",
