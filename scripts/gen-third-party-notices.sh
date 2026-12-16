@@ -87,19 +87,21 @@ if ! go run github.com/google/go-licenses@v1.6.0 save ./cmd/amplio \
 fi
 
 # Concatenate each module's saved LICENSE, module path as the header. Skip
-# amplio's OWN license (go-licenses includes the main module; it's not
-# third-party, and its Apache-2.0 text is already the repo's LICENSE).
+# everything go-licenses saved for amplio itself: its license isn't third-party
+# (its Apache-2.0 text is already the repo's LICENSE), and under its packages
+# the name match below also picks up our own files, e.g. a notice_test.go.
+# Source files are skipped for the same reason in any module.
 if [ -d "$GO_LIC_DIR" ]; then
   while IFS= read -r lic; do
     mod="$(dirname "${lic#"$GO_LIC_DIR"/}")"
-    [ "$mod" = "amplio" ] && continue
+    case "$mod" in amplio | amplio/*) continue ;; esac
     {
       echo "--- $mod ---"
       echo
       cat "$lic"
       echo
     } >> "$TMP"
-  done < <(find "$GO_LIC_DIR" -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' \) | sort)
+  done < <(find "$GO_LIC_DIR" -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' \) ! -name '*.go' | sort)
 fi
 
 # Note any override modules whose license text go-licenses couldn't save.
