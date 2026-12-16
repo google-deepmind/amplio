@@ -121,7 +121,7 @@ an unknown key fails fast at construction:
 
 | arg                | maps to                          |
 | ------------------ | -------------------------------- |
-| `thinking_level`   | `ThinkingConfig.ThinkingLevel` (`minimal`, `low`, `medium`, `high`; unset = the model's own default) |
+| `thinking_level`   | `ThinkingConfig.ThinkingLevel` (`minimal`, `low`, `medium`, `high`, `xhigh`; unset = the model's own default) |
 | `include_thoughts` | `ThinkingConfig.IncludeThoughts` (bool; default `true`) |
 | `temperature`      | `GenerateContentConfig.Temperature` (float) |
 

@@ -160,8 +160,9 @@ func ShortLabel(spec string) string {
 // that routinely distinguishes two otherwise identical menu entries.
 //
 // thinking_level is Gemini's spelling of the same idea (minimal/low/medium/
-// high). It earns a place here for the same reason as the others: two menu rows
-// differing only in how hard the model thinks are otherwise identical chips.
+// high/xhigh). It earns a place here for the same reason as the others: two
+// menu rows differing only in how hard the model thinks are otherwise identical
+// chips.
 var effortLevelKeys = []string{"output_config.effort", "reasoning_effort", "effort", "thinking_level"}
 
 func effortOf(args url.Values) string {

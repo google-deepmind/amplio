@@ -20,6 +20,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -56,6 +59,7 @@ func TestParseGeminiArgs(t *testing.T) {
 		"LOW":     genai.ThinkingLevelLow,
 		"Medium":  genai.ThinkingLevelMedium,
 		"high":    genai.ThinkingLevelHigh,
+		"XHigh":   thinkingLevelXHigh,
 	} {
 		got, err := parseGeminiArgs(url.Values{"thinking_level": {in}})
 		if err != nil || got.thinkingLevel == nil || *got.thinkingLevel != want {
@@ -66,8 +70,10 @@ func TestParseGeminiArgs(t *testing.T) {
 	if _, err := parseGeminiArgs(url.Values{"foo": {"bar"}}); err == nil {
 		t.Error("expected error for unknown gemini arg")
 	}
-	if _, err := parseGeminiArgs(url.Values{"thinking_level": {"maximum"}}); err == nil {
-		t.Error("expected error for a level outside the vocabulary")
+	for _, bad := range []string{"maximum", "extra_high"} {
+		if _, err := parseGeminiArgs(url.Values{"thinking_level": {bad}}); err == nil {
+			t.Errorf("parseGeminiArgs(thinking_level=%q) err = nil, want error for unsupported level", bad)
+		}
 	}
 	// A retired arg must say what to use instead, not just "unknown key": someone
 	// hits this with a config written months ago and needs the migration, not a
@@ -707,5 +713,60 @@ func TestBuild_ThinkingLevelReachesRequest(t *testing.T) {
 	}
 	if !cfg.ThinkingConfig.IncludeThoughts {
 		t.Error("IncludeThoughts = false by default, want true (thoughts must surface)")
+	}
+}
+
+// Verify the pinned genai SDK serializes our local thinkingLevelXHigh constant
+// verbatim as "XHIGH" on the wire for both Vertex AI and Gemini Developer API.
+func TestCall_ThinkingLevelXHighWireJSON(t *testing.T) {
+	args, err := parseGeminiArgs(url.Values{"thinking_level": {"xhigh"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		cfg  genai.ClientConfig
+	}{
+		{"vertex", genai.ClientConfig{Backend: genai.BackendVertexAI, Project: "test-project", Location: "global"}},
+		{"gemini_api", genai.ClientConfig{Backend: genai.BackendGeminiAPI, APIKey: "test-key"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var body []byte
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ = io.ReadAll(r.Body)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`))
+			}))
+			defer srv.Close()
+
+			cfg := tc.cfg
+			cfg.HTTPClient = srv.Client()
+			cfg.HTTPOptions = genai.HTTPOptions{BaseURL: srv.URL}
+			client, err := genai.NewClient(t.Context(), &cfg)
+			if err != nil {
+				t.Fatalf("genai.NewClient: %v", err)
+			}
+			p := &provider{client: client, model: "gemini-test", maxTokens: 64, cfg: args}
+			if _, err := p.Call(t.Context(), llm.Request{
+				Messages: []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
+			}); err != nil {
+				t.Fatalf("Call: %v", err)
+			}
+
+			var wire struct {
+				GenerationConfig struct {
+					ThinkingConfig struct {
+						ThinkingLevel string `json:"thinkingLevel"`
+					} `json:"thinkingConfig"`
+				} `json:"generationConfig"`
+			}
+			if err := json.Unmarshal(body, &wire); err != nil {
+				t.Fatalf("unmarshal wire request %s: %v", body, err)
+			}
+			if got := wire.GenerationConfig.ThinkingConfig.ThinkingLevel; got != "XHIGH" {
+				t.Errorf("wire thinkingLevel = %q, want %q (body: %s)", got, "XHIGH", body)
+			}
+		})
 	}
 }

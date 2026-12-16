@@ -183,6 +183,12 @@ type geminiArgs struct {
 	temperature     *float32
 }
 
+// thinkingLevelXHigh matches genai.ThinkingLevelXhigh (added in
+// google.golang.org/genai v1.78.0). Kept as a local constant so adding xhigh
+// does not pull in v1.78.0's Gemini Developer API default switch from v1beta
+// to v1 (which breaks -preview / -latest aliases on the API-key backend).
+const thinkingLevelXHigh genai.ThinkingLevel = "XHIGH"
+
 // thinkingLevels is the vocabulary, not a per-model table. Validate the spelling;
 // let the API reject a combination it does not support.
 var thinkingLevels = map[string]genai.ThinkingLevel{
@@ -190,6 +196,7 @@ var thinkingLevels = map[string]genai.ThinkingLevel{
 	"low":     genai.ThinkingLevelLow,
 	"medium":  genai.ThinkingLevelMedium,
 	"high":    genai.ThinkingLevelHigh,
+	"xhigh":   thinkingLevelXHigh,
 }
 
 // parseGeminiArgs maps spec args to typed knobs, erroring on unknown keys (so a
@@ -202,7 +209,7 @@ func parseGeminiArgs(args url.Values) (geminiArgs, error) {
 		case "thinking_level":
 			lvl, ok := thinkingLevels[strings.ToLower(v)]
 			if !ok {
-				return g, fmt.Errorf("gemini arg thinking_level=%q: want minimal, low, medium or high", v)
+				return g, fmt.Errorf("gemini arg thinking_level=%q: want minimal, low, medium, high or xhigh", v)
 			}
 			g.thinkingLevel = &lvl
 		case "thinking_budget":
@@ -212,7 +219,7 @@ func parseGeminiArgs(args url.Values) (geminiArgs, error) {
 			// and rejects the two together; Gemini 2.5, the only generation that
 			// took a budget, is on its way out.
 			return g, fmt.Errorf("gemini arg thinking_budget was removed: Gemini 3+ uses " +
-				"thinking_level=minimal|low|medium|high")
+				"thinking_level=minimal|low|medium|high|xhigh")
 		case "include_thoughts":
 			b, err := strconv.ParseBool(v)
 			if err != nil {
