@@ -183,12 +183,6 @@ type geminiArgs struct {
 	temperature     *float32
 }
 
-// thinkingLevelXHigh matches genai.ThinkingLevelXhigh (added in
-// google.golang.org/genai v1.78.0). Kept as a local constant so adding xhigh
-// does not pull in v1.78.0's Gemini Developer API default switch from v1beta
-// to v1 (which breaks -preview / -latest aliases on the API-key backend).
-const thinkingLevelXHigh genai.ThinkingLevel = "XHIGH"
-
 // thinkingLevels is the vocabulary, not a per-model table. Validate the spelling;
 // let the API reject a combination it does not support.
 var thinkingLevels = map[string]genai.ThinkingLevel{
@@ -196,7 +190,7 @@ var thinkingLevels = map[string]genai.ThinkingLevel{
 	"low":     genai.ThinkingLevelLow,
 	"medium":  genai.ThinkingLevelMedium,
 	"high":    genai.ThinkingLevelHigh,
-	"xhigh":   thinkingLevelXHigh,
+	"xhigh":   genai.ThinkingLevelXhigh,
 }
 
 // parseGeminiArgs maps spec args to typed knobs, erroring on unknown keys (so a
@@ -240,6 +234,19 @@ func parseGeminiArgs(args url.Values) (geminiArgs, error) {
 	return g, nil
 }
 
+// vertexClientConfig is the Vertex AI client config for project and location.
+// It pins v1beta1, genai's Vertex default, where continuation tokens are served,
+// so GOOGLE_GENAI_API_VERSION (meant for the Developer API, e.g. v1beta) cannot
+// move it.
+func vertexClientConfig(project, location string) *genai.ClientConfig {
+	return &genai.ClientConfig{
+		Backend:     genai.BackendVertexAI,
+		Project:     project,
+		Location:    location,
+		HTTPOptions: genai.HTTPOptions{APIVersion: "v1beta1"},
+	}
+}
+
 // NewVertex builds a Gemini provider on the Vertex AI backend, reusing
 // VERTEXAI_PROJECT / VERTEXAI_LOCATION + ADC (the same auth as the embedder and
 // the Claude provider). args are spec `?k=v` thinking/temperature overrides.
@@ -256,15 +263,10 @@ func NewVertex(model string, maxTokens int, _, args url.Values) (llm.Provider, e
 	if location == "" {
 		location = "us-central1"
 	}
-	client, err := genai.NewClient(context.Background(), &genai.ClientConfig{
-		Backend:  genai.BackendVertexAI,
-		Project:  project,
-		Location: location,
-	})
+	client, err := genai.NewClient(context.Background(), vertexClientConfig(project, location))
 	if err != nil {
 		return nil, fmt.Errorf("gemini vertex client: %w", err)
 	}
-	attachContinuationTransport(client)
 	return &provider{client: client, model: model, maxTokens: maxTokens, cfg: g, imageLimits: vertexImageLimits}, nil
 }
 
@@ -289,7 +291,6 @@ func NewAPIKey(model string, maxTokens int, _, args url.Values) (llm.Provider, e
 	if err != nil {
 		return nil, fmt.Errorf("gemini api client: %w", err)
 	}
-	attachContinuationTransport(client)
 	return &provider{client: client, model: model, maxTokens: maxTokens, cfg: g, imageLimits: apiImageLimits}, nil
 }
 
@@ -310,17 +311,8 @@ func (p *provider) Call(ctx context.Context, req llm.Request) (*llm.Response, er
 
 	for {
 		hops++
-		type hopResult struct {
-			resp  *genai.GenerateContentResponse
-			state *continuationState
-		}
-		res, err := withRetry(ctx, func() (hopResult, error) {
-			hopCtx, st := withContinuationState(ctx)
-			r, err := p.client.Models.GenerateContent(hopCtx, p.model, contents, activeCfg)
-			if err != nil {
-				return hopResult{}, err
-			}
-			return hopResult{resp: r, state: st}, nil
+		resp, err := withRetry(ctx, func() (*genai.GenerateContentResponse, error) {
+			return p.client.Models.GenerateContent(ctx, p.model, contents, activeCfg)
 		})
 		if err != nil {
 			if hops > 1 && !required && ctx.Err() == nil {
@@ -332,9 +324,9 @@ func (p *provider) Call(ctx context.Context, req llm.Request) (*llm.Response, er
 			}
 			return nil, fmt.Errorf("gemini call: %w", err)
 		}
-		acc.add(res.resp)
+		acc.add(resp)
 
-		action, contErr := nextContinuationAction(&acc, res.state.recvTokenValue(), requestedMax, activeCfg.MaxOutputTokens, hops, budgetHops)
+		action, contErr := nextContinuationAction(&acc, requestedMax, activeCfg.MaxOutputTokens, hops, budgetHops)
 		if contErr != nil {
 			return nil, contErr
 		}
@@ -351,11 +343,10 @@ func (p *provider) Call(ctx context.Context, req llm.Request) (*llm.Response, er
 }
 
 type primedStream struct {
-	next     func() (*genai.GenerateContentResponse, error, bool)
-	stop     func()
-	first    *genai.GenerateContentResponse
-	ok       bool
-	hopState *continuationState
+	next  func() (*genai.GenerateContentResponse, error, bool)
+	stop  func()
+	first *genai.GenerateContentResponse
+	ok    bool
 }
 
 func (p *provider) openStreamHop(ctx context.Context, contents []*genai.Content, config *genai.GenerateContentConfig) (primedStream, error) {
@@ -367,14 +358,13 @@ func (p *provider) openStreamHop(ctx context.Context, contents []*genai.Content,
 	// have (potentially) started flowing, so we never retry past it — that would
 	// risk double-emitting text.
 	return withRetry(ctx, func() (primedStream, error) {
-		hopCtx, st := withContinuationState(ctx)
-		next, stop := iter.Pull2(p.client.Models.GenerateContentStream(hopCtx, p.model, contents, config))
+		next, stop := iter.Pull2(p.client.Models.GenerateContentStream(ctx, p.model, contents, config))
 		resp, err, ok := next()
 		if err != nil {
 			stop() // drop the dead iterator before a possible retry
 			return primedStream{}, err
 		}
-		return primedStream{next: next, stop: stop, first: resp, ok: ok, hopState: st}, nil
+		return primedStream{next: next, stop: stop, first: resp, ok: ok}, nil
 	})
 }
 
@@ -399,7 +389,6 @@ func (p *provider) Stream(ctx context.Context, req llm.Request) (llm.Stream, err
 		stop:         ps.stop,
 		first:        ps.first,
 		hasFirst:     ps.ok,
-		hopState:     ps.hopState,
 	}, nil
 }
 
@@ -433,6 +422,10 @@ func (p *provider) build(req llm.Request) ([]*genai.Content, *genai.GenerateCont
 		//nolint:gosec // maxTokens is a small provider-controlled output cap.
 		MaxOutputTokens: int32(maxTokens),
 		ThinkingConfig:  thinking,
+		// Call and Stream follow continuations themselves. genai's own loop
+		// (on by default) has no hop cap or MAX_TOKENS budget extension, would
+		// restart from hop 1 on every retry, and sums prompt tokens across hops.
+		AutomaticContinuation: genai.Ptr(false),
 	}
 	if req.SystemPrompt != "" {
 		config.SystemInstruction = &genai.Content{Parts: []*genai.Part{{Text: req.SystemPrompt}}}
@@ -644,6 +637,7 @@ type respAcc struct {
 	hopFinish            genai.FinishReason
 	hopCandidateCount    int
 	hopHasAnswer         bool
+	hopToken             []byte // continuationToken to resume this hop from
 	// Refusal evidence (see refusal()): promptFeedback when the PROMPT was
 	// blocked, else the candidate's finishMessage and safetyRatings.
 	// finishMsg is also the StopMessage of a non-refusal stop.
@@ -698,6 +692,7 @@ func (a *respAcc) beginNextHop() {
 	a.hopFinish = ""
 	a.hopCandidateCount = 0
 	a.hopHasAnswer = false
+	a.hopToken = nil
 }
 
 // promptBlockedStopReason is the StopReason for a turn whose prompt Gemini
@@ -737,6 +732,15 @@ func (a *respAcc) add(resp *genai.GenerateContentResponse) {
 	}
 	a.hopCandidateCount = len(resp.Candidates)
 	cand := resp.Candidates[0]
+	// Streaming chunks may carry intermediate checkpoint tokens (with an empty
+	// finishReason). A terminal non-CONTINUATION finishReason without a token
+	// discards them, so a finished generation is never resumed from a stale
+	// checkpoint.
+	if len(cand.ContinuationToken) > 0 {
+		a.hopToken = cand.ContinuationToken
+	} else if endsGeneration(cand.FinishReason) {
+		a.hopToken = nil
+	}
 	if cand.FinishReason != "" {
 		a.finish = cand.FinishReason
 		a.hopFinish = cand.FinishReason
@@ -785,6 +789,12 @@ func (a *respAcc) add(resp *genai.GenerateContentResponse) {
 			a.textSig = base64.StdEncoding.EncodeToString(part.ThoughtSignature)
 		}
 	}
+}
+
+// endsGeneration reports whether a candidate's finishReason ends the
+// generation: set, and not the intermediate CONTINUATION.
+func endsGeneration(r genai.FinishReason) bool {
+	return r != "" && r != genai.FinishReasonUnspecified && r != genai.FinishReasonContinuation
 }
 
 func (a *respAcc) response() *llm.Response {
@@ -897,12 +907,11 @@ type geminiStream struct {
 	hopRequired  bool
 	closed       bool
 
-	next     func() (*genai.GenerateContentResponse, error, bool)
-	stop     func()
-	hopState *continuationState
-	cur      llm.StreamEvent
-	acc      respAcc
-	err      error
+	next func() (*genai.GenerateContentResponse, error, bool)
+	stop func()
+	cur  llm.StreamEvent
+	acc  respAcc
+	err  error
 	// first is the chunk already pulled during stream establishment (so an
 	// overload before the first token could be retried). The initial Next()
 	// consumes it instead of pulling again; hasFirst gates that one-shot.
@@ -975,12 +984,10 @@ func (s *geminiStream) Next() bool {
 // ended with CONTINUATION (or MAX_TOKENS with remaining answer budget) and
 // returned a continuationToken.
 func (s *geminiStream) advanceHop() bool {
-	if s.closed || s.provider == nil || s.hopState == nil {
+	if s.closed || s.provider == nil {
 		return false
 	}
-	action, contErr := nextContinuationAction(
-		&s.acc, s.hopState.recvTokenValue(), s.requestedMax, s.activeCfg.MaxOutputTokens, s.hops, s.budgetHops,
-	)
+	action, contErr := nextContinuationAction(&s.acc, s.requestedMax, s.activeCfg.MaxOutputTokens, s.hops, s.budgetHops)
 	if contErr != nil {
 		s.err = contErr
 		return false
@@ -1011,7 +1018,6 @@ func (s *geminiStream) advanceHop() bool {
 	s.stop = ps.stop
 	s.first = ps.first
 	s.hasFirst = ps.ok
-	s.hopState = ps.hopState
 	return true
 }
 

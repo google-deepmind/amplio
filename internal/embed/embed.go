@@ -125,15 +125,23 @@ func NewVertex(ctx context.Context, model string) (Embedder, error) {
 	if location == "" {
 		location = "us-central1"
 	}
-	client, err := genai.NewClient(ctx, &genai.ClientConfig{
-		Backend:  genai.BackendVertexAI,
-		Project:  project,
-		Location: location,
-	})
+	client, err := genai.NewClient(ctx, vertexClientConfig(project, location))
 	if err != nil {
 		return nil, fmt.Errorf("create genai client: %w", err)
 	}
 	return &genaiEmbedder{client: client, model: model, backend: "vertex"}, nil
+}
+
+// vertexClientConfig pins v1beta1, genai's Vertex default, so
+// GOOGLE_GENAI_API_VERSION (meant for the Developer API, e.g. v1beta, which
+// Vertex does not serve) cannot move it.
+func vertexClientConfig(project, location string) *genai.ClientConfig {
+	return &genai.ClientConfig{
+		Backend:     genai.BackendVertexAI,
+		Project:     project,
+		Location:    location,
+		HTTPOptions: genai.HTTPOptions{APIVersion: "v1beta1"},
+	}
 }
 
 // NewAPIKey builds a Gemini Developer API embedder using GEMINI_API_KEY

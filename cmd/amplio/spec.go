@@ -146,8 +146,7 @@ func knownEndpoints() string {
 // name (no ":") defaults to the vertex backend for back-compat with older
 // embed_model config values, except the reserved "local" (the built-in
 // embedder; local.ErrNoTable when this binary lacks its table) and "none".
-// Note model availability is backend-specific (e.g. text-embedding-005 is
-// Vertex-only; gemini-embedding-001 works on both).
+// Model availability is backend-specific; see the provider's documentation.
 func createEmbedder(ctx context.Context, spec string) (embed.Embedder, error) {
 	// A bare model name (no backend) predates the spec grammar and still means
 	// vertex, so it is resolved before parsing.

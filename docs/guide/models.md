@@ -56,7 +56,11 @@ All providers default to `MaxTokens` (output cap) **65536**; raise it with
 always streams under the hood (even for blocking `Call`s) because Anthropic
 rejects non-streaming requests whose `max_tokens` could exceed the 10-minute
 limit. The Gemini provider follows Vertex's `CONTINUATION` segments, so a long
-response can run past one segment's limit, up to `max_tokens`.
+response can run past one segment's limit, up to `max_tokens`. The `gemini`
+provider and embedder call the Developer API's `v1`, which does not serve the
+`-preview` models or the `-latest` aliases (e.g. `gemini-flash-latest`); set
+`GOOGLE_GENAI_API_VERSION=v1beta` to use them. The Vertex AI provider and
+embedder always call `v1beta1`.
 
 Images a session has viewed stay in its context, and the whole context is resent
 every turn. Every image is downscaled when it arrives to at most 2000 px on its
@@ -378,12 +382,14 @@ different embedding space, so a non-default `base_url` contributes a short hash
 to the cache key (`openai_text-embedding-005@a4843d`). Vectors from two servers
 can never collide.
 
-**Model availability differs by backend.** For example `text-embedding-005` is
-Vertex-only, while `gemini-embedding-001` is available on both. Anthropic has no
-embedding models, so there is no `claude` embedder backend.
+Which embedding models a backend serves, and in which locations, is up to the
+provider; check its documentation. Anthropic has no embedding models, so there is
+no `claude` embedder backend.
 
 The resolved `<backend>_<model>` is the **cache key** for stored vectors
-(skills + lessons). If `embed_model` is unset, recall uses `local`; if an API
+(skills + lessons). Changing `embed_model` re-embeds the skills on the next
+start, but lessons embedded with the previous model aren't re-embedded and drop
+out of recall. If `embed_model` is unset, recall uses `local`; if an API
 embedder cannot be created, recall falls back to `local` with a warning
 ([configuration](configuration.md#recall-skills-and-lessons)).
 

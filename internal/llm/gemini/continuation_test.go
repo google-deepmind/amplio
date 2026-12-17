@@ -49,7 +49,6 @@ func newTestServerProvider(t *testing.T, handler http.HandlerFunc, maxTokens int
 		srv.Close()
 		t.Fatalf("genai.NewClient: %v", err)
 	}
-	attachContinuationTransport(client)
 	p := &provider{
 		client:      client,
 		model:       "gemini-test",
@@ -220,6 +219,7 @@ func TestStream_MultiHopContinuation(t *testing.T) {
 	zeroRetryDelay(t)
 	var mu sync.Mutex
 	var reqBodies []map[string]any
+	tok1 := testContToken("sse-tok-1")
 
 	p, closeSrv := newTestServerProvider(t, func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
@@ -242,7 +242,7 @@ func TestStream_MultiHopContinuation(t *testing.T) {
 					"candidates": []any{map[string]any{
 						"content":           map[string]any{"role": "model", "parts": []any{map[string]any{"text": "Part "}}},
 						"finishReason":      "CONTINUATION",
-						"continuationToken": "sse-tok-1",
+						"continuationToken": tok1,
 					}},
 					"usageMetadata": map[string]any{
 						"promptTokenCount":        1000,
@@ -301,8 +301,8 @@ func TestStream_MultiHopContinuation(t *testing.T) {
 	if len(reqBodies) != 2 {
 		t.Fatalf("requests = %d, want 2", len(reqBodies))
 	}
-	if got := reqBodies[1]["continuationToken"]; got != "sse-tok-1" {
-		t.Errorf("hop 2 continuationToken = %v, want sse-tok-1", got)
+	if got := reqBodies[1]["continuationToken"]; got != tok1 {
+		t.Errorf("hop 2 continuationToken = %v, want %s", got, tok1)
 	}
 	if streamedText.String() != "Part two." {
 		t.Errorf("streamed text = %q, want %q", streamedText.String(), "Part two.")
@@ -346,7 +346,7 @@ func TestStream_MaxTokensBudgetExtension(t *testing.T) {
 				"candidates": []any{map[string]any{
 					"content":           map[string]any{"role": "model", "parts": []any{map[string]any{"thought": true, "text": "deep thought"}}},
 					"finishReason":      "MAX_TOKENS",
-					"continuationToken": "mt-tok-1",
+					"continuationToken": testContToken("mt-tok-1"),
 				}},
 				"usageMetadata": map[string]any{
 					"promptTokenCount":     500,
@@ -403,7 +403,7 @@ func TestCall_MaxTokensBestEffortFallbackOnHopFailure(t *testing.T) {
 				"candidates": []any{map[string]any{
 					"content":           map[string]any{"role": "model", "parts": []any{map[string]any{"thought": true, "text": "only thoughts"}}},
 					"finishReason":      "MAX_TOKENS",
-					"continuationToken": "expired-tok",
+					"continuationToken": testContToken("expired-tok"),
 				}},
 				"usageMetadata": map[string]any{
 					"promptTokenCount":     200,
@@ -439,6 +439,7 @@ func TestCall_ContinuationHopTransientRetryAndPermanentFail(t *testing.T) {
 
 	t.Run("503_on_hop_2_is_retried_in_place_with_same_token", func(t *testing.T) {
 		var tokens []any
+		retryTok := testContToken("retry-tok")
 		p, closeSrv := newTestServerProvider(t, func(w http.ResponseWriter, r *http.Request) {
 			raw, _ := io.ReadAll(r.Body)
 			var body map[string]any
@@ -450,7 +451,7 @@ func TestCall_ContinuationHopTransientRetryAndPermanentFail(t *testing.T) {
 					"candidates": []any{map[string]any{
 						"content":           map[string]any{"role": "model", "parts": []any{map[string]any{"text": "A"}}},
 						"finishReason":      "CONTINUATION",
-						"continuationToken": "retry-tok",
+						"continuationToken": retryTok,
 					}},
 				})
 			case 2:
@@ -477,8 +478,8 @@ func TestCall_ContinuationHopTransientRetryAndPermanentFail(t *testing.T) {
 		if resp.Content != "AB" {
 			t.Errorf("Content = %q, want AB", resp.Content)
 		}
-		if len(tokens) != 3 || tokens[1] != "retry-tok" || tokens[2] != "retry-tok" {
-			t.Errorf("tokens = %v, want [nil retry-tok retry-tok]", tokens)
+		if len(tokens) != 3 || tokens[1] != retryTok || tokens[2] != retryTok {
+			t.Errorf("tokens = %v, want [nil %s %s]", tokens, retryTok, retryTok)
 		}
 	})
 
@@ -491,7 +492,7 @@ func TestCall_ContinuationHopTransientRetryAndPermanentFail(t *testing.T) {
 					"candidates": []any{map[string]any{
 						"content":           map[string]any{"role": "model", "parts": []any{map[string]any{"text": "A"}}},
 						"finishReason":      "CONTINUATION",
-						"continuationToken": "bad-tok",
+						"continuationToken": testContToken("bad-tok"),
 					}},
 				})
 				return
@@ -540,14 +541,44 @@ func TestContinuation_Guards(t *testing.T) {
 		}
 	})
 
+	t.Run("CONTINUATION_without_token_on_hop_2_does_not_reuse_hop_1_token", func(t *testing.T) {
+		var tokens []any
+		tok1 := testContToken("hop-1")
+		p, closeSrv := newTestServerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			var body map[string]any
+			_ = json.Unmarshal(raw, &body)
+			tokens = append(tokens, body["continuationToken"])
+			cand := map[string]any{
+				"content":      map[string]any{"role": "model", "parts": []any{map[string]any{"text": "x"}}},
+				"finishReason": "CONTINUATION",
+			}
+			if len(tokens) == 1 {
+				cand["continuationToken"] = tok1
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"candidates": []any{cand}})
+		}, 1048576)
+		defer closeSrv()
+
+		resp, err := p.Call(t.Context(), llm.Request{
+			Messages: []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
+		})
+		if err != nil {
+			t.Fatalf("Call: %v", err)
+		}
+		if len(tokens) != 2 || tokens[1] != tok1 || resp.Content != "xx" || resp.StopReason != "CONTINUATION" {
+			t.Errorf("tokens=%v resp=%+v, want 2 requests ending CONTINUATION", tokens, resp)
+		}
+	})
+
 	t.Run("multi_candidate_response_is_not_continued", func(t *testing.T) {
 		calls := 0
 		p, closeSrv := newTestServerProvider(t, func(w http.ResponseWriter, r *http.Request) {
 			calls++
 			writeJSON(w, http.StatusOK, map[string]any{
 				"candidates": []any{
-					map[string]any{"content": map[string]any{"role": "model", "parts": []any{map[string]any{"text": "A"}}}, "finishReason": "CONTINUATION", "continuationToken": "t1"},
-					map[string]any{"content": map[string]any{"role": "model", "parts": []any{map[string]any{"text": "B"}}}, "finishReason": "CONTINUATION", "continuationToken": "t2"},
+					map[string]any{"content": map[string]any{"role": "model", "parts": []any{map[string]any{"text": "A"}}}, "finishReason": "CONTINUATION", "continuationToken": testContToken("t1")},
+					map[string]any{"content": map[string]any{"role": "model", "parts": []any{map[string]any{"text": "B"}}}, "finishReason": "CONTINUATION", "continuationToken": testContToken("t2")},
 				},
 			})
 		}, 1048576)
@@ -576,7 +607,7 @@ func TestContinuation_Guards(t *testing.T) {
 				"candidates": []any{map[string]any{
 					"content":           map[string]any{"role": "model", "parts": []any{map[string]any{"text": "x"}}},
 					"finishReason":      "CONTINUATION",
-					"continuationToken": "loop-tok",
+					"continuationToken": testContToken("loop-tok"),
 				}},
 			})
 		}, 1048576)
@@ -602,7 +633,7 @@ func TestContinuation_Guards(t *testing.T) {
 					"candidates": []any{map[string]any{
 						"content":           map[string]any{"role": "model", "parts": []any{map[string]any{"thought": true, "text": "thinking"}}},
 						"finishReason":      "MAX_TOKENS",
-						"continuationToken": "tok-empty",
+						"continuationToken": testContToken("tok-empty"),
 					}},
 					"usageMetadata": map[string]any{"promptTokenCount": 100, "candidatesTokenCount": 0, "thoughtsTokenCount": 512, "totalTokenCount": 612},
 				})
@@ -628,35 +659,6 @@ func TestContinuation_Guards(t *testing.T) {
 			t.Errorf("StopReason = %q, want MAX_TOKENS (must not launder empty MAX_TOKENS into STOP)", resp.StopReason)
 		}
 	})
-}
-
-func TestSSETokenSniffer_SplitAcrossTinyReads(t *testing.T) {
-	payload := "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\n" +
-		"data: {\"candidates\":[{\"finishReason\":\"CONTINUATION\",\"continuationToken\":\"chunked-tok-42\"}]}\n\n"
-	st := &continuationState{}
-	sniffer := &sseTokenSniffer{rc: io.NopCloser(strings.NewReader(payload)), st: st}
-
-	var got strings.Builder
-	buf := make([]byte, 7) // tiny prime-sized reads splitting across JSON/newlines
-	for {
-		n, err := sniffer.Read(buf)
-		if n > 0 {
-			got.Write(buf[:n])
-		}
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatalf("Read: %v", err)
-		}
-	}
-	_ = sniffer.Close()
-	if got.String() != payload {
-		t.Errorf("passthrough mismatch")
-	}
-	if tok := st.recvTokenValue(); tok != "chunked-tok-42" {
-		t.Errorf("recvToken = %q, want chunked-tok-42", tok)
-	}
 }
 
 func TestStream_ContinuationErrorsAndBudgetCap(t *testing.T) {
@@ -1004,12 +1006,13 @@ func TestStream_ContinuationErrorsAndBudgetCap(t *testing.T) {
 		acc := &respAcc{}
 		acc.add(&genai.GenerateContentResponse{
 			Candidates: []*genai.Candidate{{
-				FinishReason:  genai.FinishReasonMaxTokens,
-				FinishMessage: "capped on hop 1",
+				FinishReason:      genai.FinishReasonMaxTokens,
+				FinishMessage:     "capped on hop 1",
+				ContinuationToken: []byte("tok"),
 			}},
 		})
 		// At maxContinuationHops, MAX_TOKENS should fall back cleanly instead of returning an error.
-		act, err := nextContinuationAction(acc, testContToken("tok"), 1024, 1024, maxContinuationHops, 0)
+		act, err := nextContinuationAction(acc, 1024, 1024, maxContinuationHops, 0)
 		if err != nil || act.follow {
 			t.Fatalf("got (%+v, %v), want (no-follow, nil)", act, err)
 		}

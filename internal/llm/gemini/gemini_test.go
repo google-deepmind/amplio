@@ -59,7 +59,7 @@ func TestParseGeminiArgs(t *testing.T) {
 		"LOW":     genai.ThinkingLevelLow,
 		"Medium":  genai.ThinkingLevelMedium,
 		"high":    genai.ThinkingLevelHigh,
-		"XHigh":   thinkingLevelXHigh,
+		"XHigh":   genai.ThinkingLevelXhigh,
 	} {
 		got, err := parseGeminiArgs(url.Values{"thinking_level": {in}})
 		if err != nil || got.thinkingLevel == nil || *got.thinkingLevel != want {
@@ -716,8 +716,8 @@ func TestBuild_ThinkingLevelReachesRequest(t *testing.T) {
 	}
 }
 
-// Verify the pinned genai SDK serializes our local thinkingLevelXHigh constant
-// verbatim as "XHIGH" on the wire for both Vertex AI and Gemini Developer API.
+// thinking_level=xhigh reaches the wire as "XHIGH" on both Vertex AI and the
+// Gemini Developer API.
 func TestCall_ThinkingLevelXHighWireJSON(t *testing.T) {
 	args, err := parseGeminiArgs(url.Values{"thinking_level": {"xhigh"}})
 	if err != nil {
@@ -769,4 +769,144 @@ func TestCall_ThinkingLevelXHighWireJSON(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The Developer API backend takes genai's API version: v1 by default (since
+// genai v1.78), v1beta via GOOGLE_GENAI_API_VERSION. Vertex stays on v1beta1
+// either way.
+func TestClients_APIVersion(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`))
+	}))
+	defer srv.Close()
+	t.Setenv("GEMINI_API_KEY", "test-key")
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", srv.URL)
+	call := func(t *testing.T, p llm.Provider) string {
+		t.Helper()
+		paths = nil
+		if _, err := p.Call(t.Context(), llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: "hi"}}}); err != nil {
+			t.Fatalf("Call: %v", err)
+		}
+		if len(paths) != 1 {
+			t.Fatalf("paths = %v, want 1 request", paths)
+		}
+		return paths[0]
+	}
+
+	for _, tc := range []struct{ name, env, want string }{
+		{"api_key_default", "", "/v1/models/gemini-4-neon:generateContent"},
+		{"api_key_env_v1beta", "v1beta", "/v1beta/models/gemini-4-neon:generateContent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOOGLE_GENAI_API_VERSION", tc.env)
+			p, err := NewAPIKey("gemini-4-neon", 64, nil, nil)
+			if err != nil {
+				t.Fatalf("NewAPIKey: %v", err)
+			}
+			if got := call(t, p); got != tc.want {
+				t.Errorf("NewAPIKey(%q) with GOOGLE_GENAI_API_VERSION=%q requested %q, want %q", "gemini-4-neon", tc.env, got, tc.want)
+			}
+		})
+	}
+
+	t.Run("vertex_ignores_env", func(t *testing.T) {
+		t.Setenv("GOOGLE_GENAI_API_VERSION", "v1beta")
+		cfg := vertexClientConfig("test-proj", "global")
+		cfg.HTTPClient = srv.Client()
+		cfg.HTTPOptions.BaseURL = srv.URL
+		client, err := genai.NewClient(t.Context(), cfg)
+		if err != nil {
+			t.Fatalf("genai.NewClient: %v", err)
+		}
+		want := "/v1beta1/projects/test-proj/locations/global/publishers/google/models/gemini-test:generateContent"
+		if got := call(t, &provider{client: client, model: "gemini-test", maxTokens: 64}); got != want {
+			t.Errorf("Vertex client (vertexClientConfig) with GOOGLE_GENAI_API_VERSION=v1beta requested %q, want %q", got, want)
+		}
+	})
+}
+
+// genai follows continuations itself unless told not to; Call and Stream run
+// their own loop (hop caps, MAX_TOKENS budget hops, in-place retries, hop-1
+// prompt anchoring), so every request must opt out, continuation hops included.
+func TestBuild_DisablesAutomaticContinuation(t *testing.T) {
+	p := &provider{model: "gemini-test", maxTokens: 100}
+	_, cfg, err := p.build(llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if cfg.AutomaticContinuation == nil || *cfg.AutomaticContinuation {
+		t.Fatalf("AutomaticContinuation = %v, want false", cfg.AutomaticContinuation)
+	}
+	hop := cloneConfigForContinuation(cfg, 200, []byte("tok"))
+	if hop.AutomaticContinuation == nil || *hop.AutomaticContinuation {
+		t.Errorf("continuation hop AutomaticContinuation = %v, want false", hop.AutomaticContinuation)
+	}
+	if string(hop.ContinuationToken) != "tok" || hop.MaxOutputTokens != 200 {
+		t.Errorf("hop = token %q max %d, want tok 200", hop.ContinuationToken, hop.MaxOutputTokens)
+	}
+	if cfg.ContinuationToken != nil {
+		t.Errorf("base config gained token %q", cfg.ContinuationToken)
+	}
+}
+
+// An error event inside the SSE stream surfaces as an error (genai v1.76+): an
+// overload before the first chunk is retried like an HTTP 503, and one after
+// content fails the stream rather than ending it as if complete.
+func TestStream_SSEErrorEvent(t *testing.T) {
+	zeroRetryDelay(t)
+	errEvent := map[string]any{"error": map[string]any{"code": 503, "message": "overloaded", "status": "UNAVAILABLE"}}
+	okChunk := map[string]any{"candidates": []any{map[string]any{
+		"content":      map[string]any{"role": "model", "parts": []any{map[string]any{"text": "ok"}}},
+		"finishReason": "STOP",
+	}}}
+	textChunk := map[string]any{"candidates": []any{map[string]any{
+		"content": map[string]any{"role": "model", "parts": []any{map[string]any{"text": "par"}}},
+	}}}
+	req := llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: "hi"}}}
+
+	t.Run("before_first_chunk_is_retried", func(t *testing.T) {
+		calls := 0
+		p, closeSrv := newTestServerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if calls == 1 {
+				writeSSEChunks(w, errEvent)
+				return
+			}
+			writeSSEChunks(w, okChunk)
+		}, 1024)
+		defer closeSrv()
+		st, err := p.Stream(t.Context(), req)
+		if err != nil {
+			t.Fatalf("Stream: %v", err)
+		}
+		defer st.Close()
+		for st.Next() {
+		}
+		if err := st.Err(); err != nil || calls != 2 || st.Response().Content != "ok" {
+			t.Errorf("err=%v calls=%d content=%q, want nil 2 ok", err, calls, st.Response().Content)
+		}
+	})
+
+	t.Run("after_content_fails_the_stream", func(t *testing.T) {
+		calls := 0
+		p, closeSrv := newTestServerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			writeSSEChunks(w, textChunk, errEvent)
+		}, 1024)
+		defer closeSrv()
+		st, err := p.Stream(t.Context(), req)
+		if err != nil {
+			t.Fatalf("Stream: %v", err)
+		}
+		defer st.Close()
+		for st.Next() {
+		}
+		var apiErr genai.APIError
+		if err := st.Err(); !errors.As(err, &apiErr) || apiErr.Code != 503 || calls != 1 {
+			t.Errorf("err=%v calls=%d, want a 503 APIError after 1 call", err, calls)
+		}
+	})
 }

@@ -15,8 +15,12 @@
 package embed
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"google.golang.org/genai"
 )
 
 func TestEmbedBatches(t *testing.T) {
@@ -53,5 +57,33 @@ func TestEmbedBatches(t *testing.T) {
 	got = embedBatches([]string{huge, "small"})
 	if len(got) != 2 || got[0] != [2]int{0, 1} || got[1] != [2]int{1, 2} {
 		t.Fatalf("oversized solo: %v, want [0,1],[1,2]", got)
+	}
+}
+
+// The Vertex embedder stays on v1beta1 when GOOGLE_GENAI_API_VERSION names a
+// Developer API version.
+func TestVertexClientConfig_IgnoresAPIVersionEnv(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"predictions":[{"embeddings":{"values":[1,2]}}]}`))
+	}))
+	defer srv.Close()
+	t.Setenv("GOOGLE_GENAI_API_VERSION", "v1beta")
+	cfg := vertexClientConfig("test-proj", "us-central1")
+	cfg.HTTPClient = srv.Client()
+	cfg.HTTPOptions.BaseURL = srv.URL
+	client, err := genai.NewClient(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("genai.NewClient: %v", err)
+	}
+	e := &genaiEmbedder{client: client, model: "text-embedding-005", backend: "vertex"}
+	if _, err := e.Embed(t.Context(), []string{"a"}); err != nil {
+		t.Fatalf("Embed: %v", err)
+	}
+	want := "/v1beta1/projects/test-proj/locations/us-central1/publishers/google/models/text-embedding-005:predict"
+	if len(paths) != 1 || paths[0] != want {
+		t.Errorf("Embed via vertexClientConfig with GOOGLE_GENAI_API_VERSION=v1beta requested %v, want [%s]", paths, want)
 	}
 }
