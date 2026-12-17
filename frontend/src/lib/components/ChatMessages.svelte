@@ -41,6 +41,8 @@
 	import VerdictBadge from './VerdictBadge.svelte';
 	import { renderMarkdown } from '#lib/markdown.ts';
 	import { renderPlainWithMath } from '#lib/math.ts';
+	import A2uiForm from './A2uiForm.svelte';
+	import { hasBlock, splitBlocks, parseReply, replySummary, findReply, surfaceIdOf, speechText, type Reply } from '#lib/a2uiForms.ts';
 	import { serverSettings } from '#lib/serverSettings.svelte.ts';
 	import { formatTimestamp } from '#lib/time.ts';
 	import {
@@ -78,7 +80,8 @@
 		scrollEl = null,
 		preview = null,
 		optimistic = [],
-		working = false
+		working = false,
+		onReply
 	}: {
 		runId: string;
 		// The session these messages belong to — the tool-detail modal fetches the
@@ -95,7 +98,19 @@
 		optimistic?: { key: string; content: string; at: number }[];
 		// A turn is in flight: keeps the in-flight gap timestamp ticking.
 		working?: boolean;
+		// Sends an operator message: an A2UI form's submit ([chat] a2ui). Absent
+		// in the read-only viewer, where forms can't be submitted.
+		onReply?: (content: string) => Promise<void>;
 	} = $props();
+
+	// [chat] a2ui: the operator's reply to a form in the bubble eid, if the
+	// transcript has one (see findReply). Optimistic, unsent messages don't
+	// count: the card shows "Sending…" until the server has the reply.
+	function replyFor(eid: string, surfaceId: string): Reply | null {
+		if (!serverSettings.a2ui) return null;
+		const i = messages.findIndex((m) => m.event_id === eid);
+		return i < 0 ? null : findReply(messages, i, surfaceId);
+	}
 
 	let now = $state(serverSettings.now()); // ticks in-flight so pending gap timestamps update live
 
@@ -299,7 +314,11 @@
 			)}
 				<!-- data-eid is the navigator's scroll target: it resolves a segment to a
 				     DOM node without the navigator knowing anything about this markup. -->
-				{@const rewrite = streaming ? '' : rewriteText}
+				<!-- [chat] a2ui: a reply with a form shows the agent's own words, never a
+				     rewrite (it could garble the form's JSON): no rewrite toggle, and
+				     the copy button copies the original. -->
+				{@const hasForm = !!content && !streaming && serverSettings.a2ui && hasBlock(content)}
+				{@const rewrite = streaming || hasForm ? '' : rewriteText}
 				{@const showRewrite = !!rewrite && !showOriginal[step]}
 				{@const shown = showRewrite ? (rewrite as string) : content}
 				{@const speakKey = eid || `s${step}`}
@@ -308,7 +327,7 @@
 					{#if content && !streaming}
 						<span class="asst-copy" class:speaking>
 							<CopyButton text={shown} />
-							<SpeakButton key={speakKey} text={shown} />
+							<SpeakButton key={speakKey} text={hasForm ? speechText(shown) : shown} />
 						</span>
 					{/if}
 					<!-- The marker lives on an INNER box: .asst-inline carries the copy
@@ -350,7 +369,15 @@
 							</p>
 						{/if}
 						{#if thoughts}<Thoughts {thoughts} {streaming} />{/if}
-						{#if content}<div class="md">{@html renderMarkdown(shown, { linkifyArtifacts: true })}</div>{/if}
+						{#if hasForm}
+							{#each splitBlocks(content) as seg}
+								{#if seg.kind === 'a2ui'}
+									<A2uiForm src={seg.src} reply={replyFor(eid, surfaceIdOf(seg.src))} {onReply} />
+								{:else if seg.text.trim()}
+									<div class="md">{@html renderMarkdown(seg.text, { linkifyArtifacts: true })}</div>
+								{/if}
+							{/each}
+						{:else if content}<div class="md">{@html renderMarkdown(shown, { linkifyArtifacts: true })}</div>{/if}
 						{#if refusal}<RefusalNotice {refusal} />{/if}
 						{#if stopNotice}<StopNoticeView notice={stopNotice} />{/if}
 					</div>
@@ -419,7 +446,14 @@
 							     literal whitespace between <span> and the content
 							     in this template source doesn't render as a
 							     leading space/newline inside the user message. -->
-							<span class="content">{@html renderPlainWithMath(m.content)}</span>
+							{#if serverSettings.a2ui && parseReply(m.content)}
+								<!-- A form's reply: its readable summary; the JSON stays in the
+								     message the agent got (and in the copy). -->
+								<div class="ihead small dim">form reply</div>
+								<span class="content">{@html renderPlainWithMath(replySummary(m.content))}</span>
+							{:else}
+								<span class="content">{@html renderPlainWithMath(m.content)}</span>
+							{/if}
 							<div class="time dim">{formatTimestamp(m.created_at)}</div>
 						</div>
 					</div>
@@ -550,7 +584,12 @@
 						     pastes don't collapse to one line — otherwise the
 						     bubble would visibly grow taller on the swap to the
 						     server-echoed canonical message. -->
-						<span class="content">{@html renderPlainWithMath(o.content)}</span>
+						{#if serverSettings.a2ui && parseReply(o.content)}
+							<div class="ihead small dim">form reply</div>
+							<span class="content">{@html renderPlainWithMath(replySummary(o.content))}</span>
+						{:else}
+							<span class="content">{@html renderPlainWithMath(o.content)}</span>
+						{/if}
 						<!-- "sending…" occupies the same slot as the committed timestamp, so
 						     the swap doesn't shift height or flash a changing time. -->
 						<div class="time dim">sending…</div>

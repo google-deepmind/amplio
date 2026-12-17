@@ -142,9 +142,12 @@ func TestObserve_Skips(t *testing.T) {
 		{"non-chatbot session", "standard_agent", spec, enabled(), conclusion},
 		{"run model not opted in", "chatbot", "vertex-gemini:gemini-3.1-pro-preview", enabled(), conclusion},
 		{"feature off", "chatbot", spec, config.ResponseRewrite{}, conclusion},
+		{"a2ui form (shown in the agent's words)", "chatbot", spec, enabled(),
+			&event.AssistantEvent{ColumnFields: event.ColumnFields{Step: 1}, Content: "Which one?\n\n```a2ui\n{}\n```"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t, tc.agentType, tc.runLLM, tc.cfg)
+			f.rw.SkipForms(true)
 			f.rw.Observe(f.runID, f.sessID, tc.evt)
 			// Give a would-be goroutine time to misbehave before declaring success.
 			time.Sleep(120 * time.Millisecond)

@@ -17,6 +17,7 @@ package responserewrite
 import (
 	"context"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -44,7 +45,23 @@ type Rewriter struct {
 	provider func(spec string) (llm.Provider, error)
 	notify   func(runID, sessionID string) // publish a UI bump; nil to skip
 	prompt   string
+	// skipForms: [chat] a2ui is on, and the chat shows a message holding an
+	// ```a2ui form in the agent's own words, never a rewrite; so don't pay
+	// for one.
+	skipForms bool
 }
+
+// SkipForms sets whether messages holding an ```a2ui form are left alone
+// (they are when [chat] a2ui is on). Set once at startup.
+func (r *Rewriter) SkipForms(on bool) {
+	if r != nil {
+		r.skipForms = on
+	}
+}
+
+// hasForm reports an ```a2ui fence at the start of a line, as the chat finds
+// forms.
+var hasForm = regexp.MustCompile("(?m)^```a2ui[ \t]*$")
 
 func New(cfg config.ResponseRewrite, store db.Store,
 	provider func(spec string) (llm.Provider, error),
@@ -65,6 +82,9 @@ func (r *Rewriter) Observe(runID, sessionID string, evt event.Event) {
 	// A conclusion is an assistant turn with no tool calls: the message the chat
 	// UI shows as the end of a turn. Intermediate turns are working notes.
 	if !ok || len(a.ToolCalls) > 0 || strings.TrimSpace(a.Content) == "" {
+		return
+	}
+	if r.skipForms && hasForm.MatchString(a.Content) {
 		return
 	}
 	// Read everything the goroutine needs HERE, while the appending caller is

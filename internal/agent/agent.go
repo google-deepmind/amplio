@@ -78,6 +78,9 @@ type Env struct {
 	// RequireConclude is [agent] require_conclude: only the conclude tool
 	// concludes an autonomous agent, not a reply without tool calls.
 	RequireConclude bool
+	// ChatA2UI is [chat] a2ui: the chatbot may ask multiple-choice questions
+	// as an A2UI form the chat renders.
+	ChatA2UI bool
 }
 
 // InflightTracker advertises in-flight ephemeral background work (work with no

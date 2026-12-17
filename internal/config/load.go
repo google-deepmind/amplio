@@ -71,6 +71,8 @@ type Config struct {
 	// text-to-speech playback in the web UI. Opt-in: leaving [voice] unset
 	// disables voice features completely.
 	Voice VoiceConfig `toml:"voice"`
+	// Chat holds features of the operator chat (see ChatConfig).
+	Chat ChatConfig `toml:"chat"`
 	// AmplioBinPaths are directories appended to $PATH at startup so amplio's
 	// shipped 1p CLI tools (e.g. web_search) resolve by bare name for both our
 	// probes and the agent's bash subprocesses. Omitted → the built-in default;
@@ -435,6 +437,20 @@ func trimNonEmpty(in []string) []string {
 	}
 	return out
 }
+
+// ChatConfig is the [chat] section: features of the operator chat.
+type ChatConfig struct {
+	// A2UI lets the chatbot ask a multiple-choice question as a small A2UI
+	// form (a fenced ```a2ui block) that the chat renders with the A2UI basic
+	// catalog; the operator's choices come back as their reply. On by default
+	// (nil); false turns it off: the chatbot's system prompt then has no note
+	// about forms, and such a block renders as plain code. Sub-agents never
+	// get the note: they don't talk to the operator.
+	A2UI *bool `toml:"a2ui"`
+}
+
+// A2UIEnabled reports [chat] a2ui: true unless the file sets it to false.
+func (c ChatConfig) A2UIEnabled() bool { return c.A2UI == nil || *c.A2UI }
 
 // VerifyConfig is the [verify] section: the defaults a request to verify an
 // agent's conclusion falls back to (see internal/verify).

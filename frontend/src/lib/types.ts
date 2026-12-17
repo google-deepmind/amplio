@@ -606,6 +606,8 @@ export interface ServerSettings {
     tts?: { enabled: boolean; brief?: boolean; voice?: string };
   };
   now?: string; // the server's clock (RFC 3339), for a loop's "send now"
+  // [chat]: a2ui draws a chatbot's ```a2ui blocks as forms.
+  chat?: { a2ui: boolean };
 }
 
 // A loop's schedule: kind "rrule", spec an iCalendar DTSTART + RRULE.

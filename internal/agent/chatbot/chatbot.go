@@ -39,6 +39,12 @@ var rootPreamble string
 //go:embed chatbot_sidecar.md
 var sidecarPreamble string
 
+// a2uiPrompt teaches the chatbot the ```a2ui form block; given when [chat]
+// a2ui is on (the default; the chat renders the block only then, too).
+//
+//go:embed chatbot_a2ui.md
+var a2uiPrompt string
+
 var (
 	rootPrompt    = rootPreamble + "\n\n" + corePrompt
 	sidecarPrompt = sidecarPreamble + "\n\n" + corePrompt
@@ -107,6 +113,7 @@ func factory(env *agent.Env, cfg *agent.Config) (agent.Agent, error) {
 			eventloop.ToolUsageStrategyPromptSnippet +
 			eventloop.SubAgentStrategyPromptSnippet +
 			bash.ArtifactDirPromptSnippet +
+			a2uiSnippet(env, cfg) +
 			briefings,
 		Tools:       tools,
 		Interactive: true,
@@ -118,4 +125,14 @@ func factory(env *agent.Env, cfg *agent.Config) (agent.Agent, error) {
 	})
 
 	return ag, nil
+}
+
+// a2uiSnippet is the A2UI form note for a chatbot that talks to the operator
+// (a top-level one) when [chat] a2ui is on, else "". A chatbot spawned as a
+// sub-agent answers its parent, not the operator, so it gets no note.
+func a2uiSnippet(env *agent.Env, cfg *agent.Config) string {
+	if !env.ChatA2UI || cfg.ParentID != "" {
+		return ""
+	}
+	return "\n\n" + a2uiPrompt
 }

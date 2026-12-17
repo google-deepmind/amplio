@@ -117,6 +117,7 @@ func setupSystem(ctx context.Context, cfg config.Config, opts systemOpts) (*syst
 	var extra []db.CommitListener
 	if len(cfg.ResponseRewrite.For) > 0 {
 		rw := responserewrite.New(cfg.ResponseRewrite, store, createProvider, opts.rewriteNotify)
+		rw.SkipForms(cfg.Chat.A2UIEnabled())
 		extra = append(extra, rw.Observe)
 		slog.Info("response rewrite enabled", "model", cfg.ResponseRewrite.Model,
 			"for", cfg.ResponseRewrite.For)
@@ -131,6 +132,7 @@ func setupSystem(ctx context.Context, cfg config.Config, opts systemOpts) (*syst
 	mgr.SetModelMenu(cfg.Run.LLMs)
 	mgr.SetVerifyDefaults(cfg.VerifyDefaults())
 	mgr.SetRequireConclude(cfg.Agent.RequireConclude)
+	mgr.SetChatA2UI(cfg.Chat.A2UIEnabled())
 	bindCLITools(cfg)
 	if opts.broadcaster != nil {
 		mgr.SetBroadcaster(opts.broadcaster)

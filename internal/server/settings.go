@@ -35,6 +35,8 @@ type settingsDTO struct {
 	// Voice reports whether server-backed voice dictation is configured (never
 	// exposes GCP project/billing details on this open read endpoint).
 	Voice voiceSettings `json:"voice"`
+	// Chat is the [chat] settings the transcript needs (A2UI forms).
+	Chat chatSettings `json:"chat"`
 	// Now is the server's clock: a loop form builds "send now" from it, since
 	// the browser's clock may be off by more than the scheduler's minute of
 	// grace.
@@ -52,6 +54,10 @@ type voiceSettings struct {
 	Live    bool              `json:"live,omitempty"`
 	Mode    string            `json:"mode,omitempty"`
 	TTS     *voiceTTSSettings `json:"tts,omitempty"`
+}
+
+type chatSettings struct {
+	A2UI bool `json:"a2ui"`
 }
 
 type verifySettings struct {
@@ -77,5 +83,6 @@ func (s *Server) handleSettings(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, settingsDTO{Timezone: util.LocalZoneName(),
-		Verify: verifySettings{MaxRounds: d.MaxRounds, Model: d.Model}, Loop: s.loopSettings(), Voice: vs, Now: time.Now()})
+		Verify: verifySettings{MaxRounds: d.MaxRounds, Model: d.Model}, Loop: s.loopSettings(), Voice: vs,
+		Chat: chatSettings{A2UI: s.mgr.ChatA2UI()}, Now: time.Now()})
 }

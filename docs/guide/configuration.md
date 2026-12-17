@@ -46,6 +46,7 @@ below). Other useful configs:
 | `[loop] expiry` | `7d` | how long a new [loop](runs.md#loops) runs when you don't say: a duration (`36h`, `14d`) or `never` |
 | `[agent] require_conclude` | `false` | only the `conclude` tool finishes an autonomous agent: a reply without tool calls gets a note asking for `conclude`, and the fifth such reply in a row, with no tool call between them, fails the session as crashed (the fourth note warns). Off, a reply finishes it ([sessions](runs.md#sessions-sub-agents-and-status)) |
 | `[voice]` | off | Vertex AI speech-to-text dictation in the web composers (`project`, `location`, `model`, `live_model`, `mode`, `languages`, `vocabulary`). Defaults to live streaming over WebSocket (`gemini-transcribe-live-1` in `us`) with automatic fallback to unary transcription (`gemini-transcribe-1`). When `[voice]` is enabled, add `[voice.tts]` (`enabled`, `location`, `model`, `voice`, `style`, `brief_model`, `brief_location`) to enable streaming per-response text-to-speech playback (`gemini-3.8-flash-tts`) in chat |
+| `[chat] a2ui` | `true` | lets the chatbot ask a multiple-choice question as a small form instead of in prose; `false` keeps the form note out of its system prompt ([A2UI forms](#a2ui-forms-in-the-chat)) |
 
 Spec syntax for LLM models is in [models](models.md). Example skills, such as one that coordinates
 many runs through a shared to-do list, are in `examples/skills`.
@@ -74,6 +75,36 @@ Only a chatbot session's **conclusions** are rewritten — the final message of 
 turn, not the intermediate tool-calling ones. Each costs one extra LLM call, and
 the work is fire-and-forget: a failure leaves the message with no toggle. The 
 rewrite will be generated async and update on the UI when generation completes.
+
+### A2UI forms in the chat
+
+When the chatbot asks "which of these should I do?", it can draw the question
+as a form — choices per item, pick one or many, confirm, short answer, or
+several of these in one form — that you click through and submit once.
+
+The chatbot writes an ```` ```a2ui ```` block of [A2UI](https://a2ui.org) v1.0
+messages naming one of a few macros (`ChoiceList`, `PickOne`, `PickMany`,
+`Confirm`, `ShortAnswer`); the chat expands them to the A2UI basic catalog and
+renders them with `@a2ui/lit`. Submitting sends an ordinary message: one
+readable line per question, quoting it, then an ```` ```a2ui-reply ```` block
+with the form's data model as JSON, so any agent can read it. Every question
+has a "+ Add detail" for free text, next to the option you pick or instead of
+it. The form then stays as answered. In a form, a digit picks that option and
+Ctrl/Cmd+Enter submits.
+
+**On by default.** Only a chatbot that talks to you gets the short note about
+forms in its system prompt; sub-agents never do. To turn forms off:
+
+```toml
+[chat]
+a2ui = false
+```
+
+Off, the chatbot isn't told about forms and such a block shows as plain code. A
+form may only use the basic catalog's input, text and layout components, and no
+function calls; its text is drawn as plain text (no HTML, links or images, only
+bold). A block that breaks a rule, has more than 80 components or is over 16 KB
+isn't drawn: the chat says so in a line, with the block folded underneath.
 
 ## Config Precedence
 

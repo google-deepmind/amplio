@@ -660,7 +660,12 @@
 			maybeScroll();
 		});
 		ro.observe(el);
-		return () => ro.disconnect();
+		// An A2UI form grows after layout (its renderer loads late): stay pinned.
+		el.addEventListener('a2form-resize', maybeScroll);
+		return () => {
+			ro.disconnect();
+			el.removeEventListener('a2form-resize', maybeScroll);
+		};
 	});
 
 	// (Chat-tab title "●" indicator removed — superseded by the run-level
@@ -676,7 +681,7 @@
 	$effect(() => {
 		if (!browser || !chatbotSid) return;
 		const onKey = (e: KeyboardEvent) => {
-			if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+			if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
 			if (e.key.length !== 1 || e.key === ' ') return; // visible char only
 			const el = document.activeElement as HTMLElement | null;
 			if (el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable)) {
@@ -685,6 +690,8 @@
 			// An option's form is open: a key there is the form's, even with the
 			// focus on <body> after a press on its label or padding.
 			if (composerState.open || el?.closest('[role="dialog"], dialog')) return;
+			// Same for an A2UI form in the transcript (its chips take digits).
+			if (el?.closest('.a2form')) return;
 			composer?.focus();
 		};
 		window.addEventListener('keydown', onKey);
@@ -880,6 +887,7 @@
 				{preview}
 				{optimistic}
 				{working}
+				onReply={(content) => sendMessage(content, { verify: null, loop: null })}
 			/>
 
 			{#if messages.length === 0 && optimistic.length === 0 && !preview && !compacting && phaseCards.length === 0 && !hasMore}

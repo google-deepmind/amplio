@@ -60,6 +60,9 @@ class ServerSettings {
     mode: "smart",
     tts: { enabled: false, brief: false, voice: "Sulafat" },
   });
+  // [chat] a2ui (on by default): draw a chatbot's ```a2ui blocks as forms
+  // (off: plain code). False until the settings arrive.
+  a2ui = $state(false);
   // The server's clock minus the browser's, from the settings' `now` (half the
   // round trip in), so a loop's "send now" is the server's now.
   #offset = 0;
@@ -82,6 +85,7 @@ class ServerSettings {
           },
         };
       }
+      this.a2ui = !!s.chat?.a2ui;
       this.loaded = true;
     });
   });

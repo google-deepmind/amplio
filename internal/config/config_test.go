@@ -563,6 +563,22 @@ func TestLoopExpiry(t *testing.T) {
 	}
 }
 
+// [chat] a2ui is on unless the file turns it off.
+func TestLoad_ChatA2UI(t *testing.T) {
+	dir := t.TempDir()
+	if cfg, err := Load(dir); err != nil || !cfg.Chat.A2UIEnabled() {
+		t.Fatalf("no file: A2UIEnabled = %v, %v; want on", cfg.Chat.A2UIEnabled(), err)
+	}
+	for body, want := range map[string]bool{"[chat]\na2ui = false\n": false, "[chat]\na2ui = true\n": true, "[chat]\n": true} {
+		if err := os.WriteFile(ConfigPath(dir), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if cfg, err := Load(dir); err != nil || cfg.Chat.A2UIEnabled() != want {
+			t.Errorf("%q: A2UIEnabled = %v, %v; want %v", body, cfg.Chat.A2UIEnabled(), err, want)
+		}
+	}
+}
+
 // [agent] require_conclude is off unless the file turns it on.
 func TestLoad_AgentRequireConclude(t *testing.T) {
 	dir := t.TempDir()

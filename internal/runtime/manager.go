@@ -62,6 +62,7 @@ type RunManager struct {
 	systemHQ         llm.Provider             // shared HQ tier (compaction summarizer); nil = none
 	verify           config.VerifyDefaults    // [verify] defaults, for verification requests
 	requireConclude  bool                     // [agent] require_conclude, for every agent's Env
+	chatA2UI         bool                     // [chat] a2ui, for every agent's Env
 
 	providerMu sync.Mutex
 	providers  map[string]llm.Provider // spec -> provider; stateless, reused across runs
@@ -126,6 +127,12 @@ func (m *RunManager) VerifyDefaults() config.VerifyDefaults { return m.verify }
 // SetRequireConclude installs [agent] require_conclude in every agent's Env.
 // Set once at startup.
 func (m *RunManager) SetRequireConclude(on bool) { m.requireConclude = on }
+
+// SetChatA2UI installs [chat] a2ui in every agent's Env. Set once at startup.
+func (m *RunManager) SetChatA2UI(on bool) { m.chatA2UI = on }
+
+// ChatA2UI reports [chat] a2ui (see SetChatA2UI).
+func (m *RunManager) ChatA2UI() bool { return m.chatA2UI }
 
 // ResolveLLM turns a model name (a menu #nickname or label, or a spec) into the
 // spec it means and its provider, as spawn_agent's model argument is resolved.
@@ -453,6 +460,7 @@ func (m *RunManager) launchAgent(ctx context.Context, runID, agentType string, p
 		SystemHQ:        hq,
 		Verify:          m.verify,
 		RequireConclude: m.requireConclude,
+		ChatA2UI:        m.chatA2UI,
 	}
 	factory, err := agent.Get(agentType)
 	if err != nil {
@@ -645,6 +653,7 @@ func (m *RunManager) RespawnSession(runID, sessionID string) {
 		SystemHQ:        m.systemHQ,
 		Verify:          m.verify,
 		RequireConclude: m.requireConclude,
+		ChatA2UI:        m.chatA2UI,
 	}
 	ag, err := factory(env, &agent.Config{
 		SessionID: sessionID,
