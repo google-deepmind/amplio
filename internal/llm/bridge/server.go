@@ -72,9 +72,7 @@ func generateHandler(resolve Resolver, pingEvery time.Duration) http.HandlerFunc
 			badRequest(w, err)
 			return
 		}
-		if v := r.Header.Get(protocolVersionHeader); v != "" && v != protocolVersion {
-			http.Error(w, fmt.Sprintf("unsupported bridge protocol %q; this server speaks %s", v, protocolVersion),
-				http.StatusBadRequest)
+		if !protocolOK(w, r) {
 			return
 		}
 		provider, err := resolve(r.Context(), req.Model)
@@ -85,6 +83,57 @@ func generateHandler(resolve Resolver, pingEvery time.Duration) http.HandlerFunc
 			return
 		}
 		stream(w, r, provider, req, pingEvery)
+	}
+}
+
+// protocolOK refuses a request in a protocol revision other than ours.
+func protocolOK(w http.ResponseWriter, r *http.Request) bool {
+	if v := r.Header.Get(protocolVersionHeader); v != "" && v != protocolVersion {
+		http.Error(w, fmt.Sprintf("unsupported bridge protocol %q; this server speaks %s", v, protocolVersion),
+			http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+// LimitsHandler serves POST /limits: the image limits of the model a handle
+// resolves to (resolved as for /generate), so a caller can fit its images
+// before sending them. What it reports never exceeds imageBudget, because this
+// server's own body limit binds whatever the model's are.
+func LimitsHandler(resolve Resolver) http.HandlerFunc {
+	return limitsHandler(resolve, imageBudget)
+}
+
+// limitsHandler takes the budget as a parameter, as generateHandler does its
+// keepalive cadence, so a test can use a small one.
+func limitsHandler(resolve Resolver, budget int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req wireLimitsRequest
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBody)).Decode(&req); err != nil {
+			badRequest(w, err)
+			return
+		}
+		if !protocolOK(w, r) {
+			return
+		}
+		provider, err := resolve(r.Context(), req.Model)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		var lim llm.ImageLimits
+		if l, ok := provider.(llm.ImageLimiter); ok {
+			if lim, err = l.ImageLimits(r.Context()); err != nil {
+				// A bridge provider that could not ask its own far side: no
+				// answer, so a status the caller does not keep.
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+		}
+		if lim.MaxTotalBytes == 0 || lim.MaxTotalBytes > budget {
+			lim.MaxTotalBytes = budget
+		}
+		writeJSON(w, http.StatusOK, wireLimitsResponse{Model: req.Model, ImageLimits: imageLimitsToWire(lim)})
 	}
 }
 
@@ -229,12 +278,18 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	}
 }
 
-// maxRequestBody bounds a /generate or /embed request body. It isn't maxLine,
-// which bounds one line of a response: a request carries the whole history,
-// every image included, and the serving provider fits the images to its
-// backend's limits (llm.FitImages) only once the body is decoded. The lending
-// listener is token-gated; this only stops a runaway client.
+// maxRequestBody bounds a request body. It isn't maxLine, which bounds one line
+// of a response: a request carries the whole history, every image included, and
+// the serving provider fits the images to its backend's limits (llm.FitImages)
+// only once the body is decoded. The lending listener is token-gated; this only
+// stops a runaway client.
 const maxRequestBody = 256 << 20
+
+// imageBudget is the most image data (base64 bytes) a client sends a bridge
+// that reports no limit of its own, and the most an amplio bridge reports:
+// maxRequestBody less 64 MiB for the rest of the request, whose largest
+// contexts are ~4 MB.
+const imageBudget = maxRequestBody - 64<<20
 
 // badRequest answers an undecodable request body. One over maxRequestBody gets
 // its own status and its size in words, not the decoder's "unexpected EOF" that

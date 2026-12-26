@@ -303,6 +303,14 @@ the far end converts them to PNG itself if its own model's server needs that.
 For a bridge that cannot take WebP, add `webp=false` to the client block, e.g.
 `bridge{url=…&webp=false}:model-name`, and amplio sends PNG instead.
 
+Images are kept within the far end's limits before they are sent, the way the
+Claude and Gemini providers keep them within their backend's. Amplio asks the
+bridge for the model's image limits once, on the first request with an image,
+and sends only the images the model would get. An amplio at the far end
+answers with its own provider's limits. A bridge that does not report any is
+sent at most 192 MiB of images per request, within the 256 MiB request limit of
+an amplio at the far end.
+
 
 
 ## Sub-agents on another model

@@ -302,3 +302,33 @@ type wireEmbedResponse struct {
 	Vectors [][]float32 `json:"vectors"`
 	Error   string      `json:"error,omitempty"`
 }
+
+// --- image limits ---
+//
+// POST /limits is optional: a bridge that does not serve it answers 404, and
+// the client then fits images to imageBudget (see provider.ImageLimits).
+
+type wireLimitsRequest struct {
+	Model string `json:"model"`
+}
+
+type wireLimitsResponse struct {
+	Model string `json:"model"`
+	// ImageLimits absent means the far side reports none.
+	ImageLimits *wireImageLimits `json:"image_limits,omitempty"`
+}
+
+// wireImageLimits mirrors llm.ImageLimits: 0 or absent means no limit.
+type wireImageLimits struct {
+	MaxImages     int `json:"max_images"`
+	MaxImageBytes int `json:"max_image_bytes"`
+	MaxTotalBytes int `json:"max_total_bytes"`
+}
+
+func (w *wireImageLimits) toLLM() llm.ImageLimits {
+	return llm.ImageLimits{MaxImages: w.MaxImages, MaxImageBytes: w.MaxImageBytes, MaxTotalBytes: w.MaxTotalBytes}
+}
+
+func imageLimitsToWire(l llm.ImageLimits) *wireImageLimits {
+	return &wireImageLimits{MaxImages: l.MaxImages, MaxImageBytes: l.MaxImageBytes, MaxTotalBytes: l.MaxTotalBytes}
+}

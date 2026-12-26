@@ -22,6 +22,8 @@ HTTP on a Unix domain socket (path from `--socket`), configured via the
   GET  /health    -> 200 once ready (amplio polls on startup).
   POST /generate  -> NDJSON: zero+ {"type":"delta",...} then one
                      {"type":"final","response":{...}} (or {"type":"error",...}).
+  POST /limits    -> optional, the model's image limits; not served here, so
+                     it gets the 404 every unknown path does.
 
 See bridges/README.md for the full wire contract. This file is a dependency-free
 reference: the protocol server plus an "echo" backend (echoes the last user/tool

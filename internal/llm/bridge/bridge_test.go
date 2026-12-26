@@ -294,7 +294,11 @@ func TestContextCancel(t *testing.T) {
 // over before any tests run and serves the bridge protocol on the socket given
 // by the second command-line arg (matching the `--socket <path>` shape amplio's
 // manager invokes bridges with). The "model" message hooks "__CRASH__" and
-// "__TOOL__" mirror what cmd/bridgemock used to provide.
+// "__TOOL__" mirror what cmd/bridgemock used to provide. "__HOLD__:<path>"
+// streams its first delta and the rest once <path> exists. Spec args:
+// startup_delay=<duration> delays binding (a cold start), and limits=serve or
+// limits=drop makes /limits report max_images=1 or close the connection
+// without an answer; otherwise /limits is a 404.
 
 func init() {
 	if os.Getenv("AMPLIO_TEST_BRIDGE") != "1" {
@@ -318,10 +322,14 @@ func init() {
 		os.Stderr.WriteString("test-bridge: --socket is required\n")
 		os.Exit(2)
 	}
-	serveTestBridge(socket)
+	spec, _ := url.ParseQuery(os.Getenv("AMPLIO_BRIDGE_SPEC"))
+	if d, err := time.ParseDuration(spec.Get("startup_delay")); err == nil {
+		time.Sleep(d)
+	}
+	serveTestBridge(socket, spec.Get("limits"))
 }
 
-func serveTestBridge(socket string) {
+func serveTestBridge(socket, limits string) {
 	_ = os.Remove(socket) //nolint:gosec // G703: the socket path the test passed in --socket
 	ln, err := net.Listen("unix", socket)
 	if err != nil {
@@ -331,6 +339,18 @@ func serveTestBridge(socket string) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
 	mux.HandleFunc("/generate", testBridgeGenerate)
+	switch limits {
+	case "serve":
+		mux.HandleFunc("/limits", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"model":"m","image_limits":{"max_images":1}}`))
+		})
+	case "drop":
+		mux.HandleFunc("/limits", func(w http.ResponseWriter, _ *http.Request) {
+			if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		})
+	}
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	_ = srv.Serve(ln)
 	os.Exit(0)
@@ -379,6 +399,13 @@ func testBridgeGenerate(w http.ResponseWriter, r *http.Request) {
 	reply := "echo: " + last
 	mid := len(reply) / 2
 	emit(map[string]any{"type": "delta", "text": reply[:mid]})
+	if gate, ok := strings.CutPrefix(last, "__HOLD__:"); ok {
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(gate); err == nil {
+				break
+			}
+		}
+	}
 	emit(map[string]any{"type": "delta", "text": reply[mid:]})
 	emit(map[string]any{"type": "final", "response": map[string]any{
 		"content":     reply,

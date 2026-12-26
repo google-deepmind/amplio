@@ -187,6 +187,24 @@ func TestBuildParams_VertexImagesFitTheRequestLimit(t *testing.T) {
 	}
 }
 
+// A bridge lending this provider serves the limits buildParams fits to, so its
+// caller can fit the same way before sending.
+func TestImageLimits_AreTheEnforcedOnes(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "test-key")
+	api, err := NewAPIKey("claude-opus-5-5", 1024, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		p    llm.Provider
+		want llm.ImageLimits
+	}{{api, apiImageLimits}, {&provider{imageLimits: vertexImageLimits}, vertexImageLimits}} {
+		if got, err := tc.p.(llm.ImageLimiter).ImageLimits(t.Context()); err != nil || got != tc.want {
+			t.Errorf("ImageLimits = %+v, %v; want %+v", got, err, tc.want)
+		}
+	}
+}
+
 func TestSpecReqOpts(t *testing.T) {
 	// One option per arg; nil-safe for empty.
 	if got := specReqOpts(nil); got != nil {

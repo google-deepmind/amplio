@@ -88,13 +88,15 @@ func (s *fakeStream) Close()     {}
 // at it — both ends of the protocol, in-process.
 func serveBridge(t *testing.T, fake *fakeProvider) llm.Provider {
 	t.Helper()
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /generate", GenerateHandler(func(ctx context.Context, handle string) (llm.Provider, error) {
+	resolve := func(ctx context.Context, handle string) (llm.Provider, error) {
 		if handle == "refused" {
 			return nil, fmt.Errorf("model %q is not in this server's menu", handle)
 		}
 		return fake, nil
-	}))
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /generate", GenerateHandler(resolve))
+	mux.HandleFunc("POST /limits", LimitsHandler(resolve))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 

@@ -100,6 +100,23 @@ func (t *spawnTransport) post(ctx context.Context, path string, body []byte) (*h
 	return resp, nil
 }
 
+// probe starts the bridge if it is not running, since a cold start is not the
+// probe's to time, but never restarts it: other requests may be streaming from
+// it.
+func (t *spawnTransport) probe(ctx context.Context, path string, body []byte, timeout time.Duration) (*http.Response, error) {
+	client, err := defaultManager.client(t.key, t.binary, t.specQuery)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := timed(ctx, timeout, func(ctx context.Context) (*http.Response, error) {
+		return postTo(ctx, client, "http://unix"+path, body)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("subprocess: %w", err)
+	}
+	return resp, nil
+}
+
 // postTo issues one protocol request. Shared by every transport: only the client
 // and the URL differ.
 func postTo(ctx context.Context, client *http.Client, url string, body []byte) (*http.Response, error) {

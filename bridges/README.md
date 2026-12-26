@@ -132,6 +132,31 @@ Notes:
 - Stream NDJSON incrementally (flush each line). With HTTP/1.0 the stream ends on
   connection close after the `final` line.
 
+### `POST /limits` → JSON (optional)
+Request body: `{"model": "..."}`, the model as `/generate` gets it. Respond `200`
+with the limits the model's backend puts on the images of one request, sizes in
+base64 bytes, `0` or absent meaning no limit on that measure:
+
+```json
+{"model": "...",
+ "image_limits": {"max_images": 600, "max_image_bytes": 10485760, "max_total_bytes": 20000000}}
+```
+
+amplio asks once per model, on its first request that carries an image, and
+from then on fits each request's images to these limits before sending it, as
+its own Claude and Gemini providers do: an image over `max_image_bytes` is
+dropped, and past the other two limits the newest images are kept. Each dropped
+image is replaced by a short note in its message's `content`. The cut depends
+only on the history, so consecutive requests keep sharing their prefix (and its
+prompt cache). An amplio lending a model answers with the limits its provider
+enforces, `max_total_bytes` capped at what fits its own request limit.
+
+A bridge that does not implement this answers `404` (`405` and `501` count
+too), or omits `image_limits`. amplio then sends at most 192 MiB of images per
+request, which fits the 256 MiB request limit of an amplio at the far end. Any
+other failure, a transport error or another status, is not remembered: that
+request gets the same 192 MiB and the next one asks again.
+
 ## Reference implementation (this repo)
 
 `bridge.py` is a stdlib-only, dependency-free reference: the protocol server plus

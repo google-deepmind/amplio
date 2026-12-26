@@ -479,8 +479,8 @@ func openLogFile() (*os.File, error) {
 
 // serveLending starts the LLM lending listener and returns a stop function.
 //
-// A second listener rather than routes on the main one. This port serves generations, embeddings
-// and the model list, and nothing else exists on it to reach.
+// A second listener rather than routes on the main one. This port serves generations, embeddings,
+// the model list and the models' image limits, and nothing else exists on it to reach.
 func serveLending(addr string, cfg config.Config, srv *server.Server, embedder embed.Embedder) (func(), error) {
 	tokenEnv := cfg.LendLLMTokenEnv
 	if tokenEnv == "" {

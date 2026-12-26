@@ -348,6 +348,24 @@ func TestBuild_ReplacesImagesOverTheLimits(t *testing.T) {
 	}
 }
 
+// A bridge lending this provider serves the limits build fits to, so its caller
+// can fit the same way before sending.
+func TestImageLimits_AreTheEnforcedOnes(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "test-key")
+	api, err := NewAPIKey("gemini-4-neon", 64, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		p    llm.Provider
+		want llm.ImageLimits
+	}{{api, apiImageLimits}, {&provider{imageLimits: vertexImageLimits}, vertexImageLimits}} {
+		if got, err := tc.p.(llm.ImageLimiter).ImageLimits(t.Context()); err != nil || got != tc.want {
+			t.Errorf("ImageLimits = %+v, %v; want %+v", got, err, tc.want)
+		}
+	}
+}
+
 func TestConvertToolsUsesJSONSchema(t *testing.T) {
 	tools := convertTools([]llm.ToolDef{{
 		Name:        "t",

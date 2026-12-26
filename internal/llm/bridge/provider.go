@@ -41,6 +41,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"amplio/internal/llm"
 )
@@ -66,6 +68,10 @@ type transport interface {
 	// post sends body to path (e.g. "/generate") and returns the response, whose
 	// body becomes the caller's to close.
 	post(ctx context.Context, path string, body []byte) (*http.Response, error)
+	// probe is post for an optional request: its failure is returned as is,
+	// never taken for a dead bridge, since recovering one is /generate's
+	// business. timeout bounds the request, not getting the bridge ready.
+	probe(ctx context.Context, path string, body []byte, timeout time.Duration) (*http.Response, error)
 	// describe names the far end for error messages.
 	describe() string
 }
@@ -78,6 +84,13 @@ type provider struct {
 	// carry them as PNG instead (see llm.WithoutWebP). An amplio at the far end
 	// converts for its own backend if it must, so this is for other bridges.
 	noWebP bool
+	// limits are the far side's image limits, once it has answered (see
+	// ImageLimits).
+	limits atomic.Pointer[llm.ImageLimits]
+	// budget replaces imageBudget when set, so a test can use a small one.
+	budget int
+	// probeTimeout replaces limitsTimeout when set, so a test can use a short one.
+	probeTimeout time.Duration
 }
 
 // ClientArgsSubprocess are the arguments this transport interprets — the `{k=v}`
@@ -148,6 +161,7 @@ func (p *provider) MaxTokens() int  { return p.maxTokens }
 // Call retries transient far-side failures (see retry.go). Nothing reaches the
 // caller before the final line, so a retry is safe at any point.
 func (p *provider) Call(ctx context.Context, req llm.Request) (*llm.Response, error) {
+	req = p.fitImages(ctx, req)
 	return withRetry(ctx, p.model, func() (*llm.Response, error) {
 		resp, err := p.post(ctx, req)
 		if err != nil {
@@ -164,6 +178,7 @@ func (p *provider) Call(ctx context.Context, req llm.Request) (*llm.Response, er
 // transient error there is retried, and anything else is replayed to the caller
 // unchanged.
 func (p *provider) Stream(ctx context.Context, req llm.Request) (llm.Stream, error) {
+	req = p.fitImages(ctx, req)
 	return withRetry(ctx, p.model, func() (llm.Stream, error) {
 		resp, err := p.post(ctx, req) //nolint:bodyclose // body ownership transfers to subStream.Close
 		if err != nil {

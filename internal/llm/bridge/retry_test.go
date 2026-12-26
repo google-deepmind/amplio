@@ -57,6 +57,10 @@ func (s *scripted) post(_ context.Context, _ string, _ []byte) (*http.Response, 
 	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 
+func (s *scripted) probe(ctx context.Context, path string, body []byte, _ time.Duration) (*http.Response, error) {
+	return s.post(ctx, path, body)
+}
+
 func (s *scripted) describe() string { return "scripted" }
 
 func (s *scripted) count() int {

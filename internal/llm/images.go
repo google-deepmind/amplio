@@ -15,6 +15,7 @@
 package llm
 
 import (
+	"context"
 	"fmt"
 	"slices"
 )
@@ -25,6 +26,15 @@ type ImageLimits struct {
 	MaxImages     int // images in the request
 	MaxImageBytes int // base64 bytes of one image
 	MaxTotalBytes int // base64 bytes of all images together
+}
+
+// ImageLimiter is implemented by a Provider that fits each request's images to
+// known limits (FitImages). A bridge serves them, so its caller can fit images
+// before sending them rather than ship what the far side would only drop. The
+// context and error are for a bridge provider, which learns its limits from its
+// own far side.
+type ImageLimiter interface {
+	ImageLimits(ctx context.Context) (ImageLimits, error)
 }
 
 // imageLowWater is how far FitImages trims once the kept images exceed a cap: down

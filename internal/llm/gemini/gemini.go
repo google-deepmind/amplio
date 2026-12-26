@@ -297,6 +297,11 @@ func NewAPIKey(model string, maxTokens int, _, args url.Values) (llm.Provider, e
 func (p *provider) ModelID() string { return p.model }
 func (p *provider) MaxTokens() int  { return p.maxTokens }
 
+var _ llm.ImageLimiter = (*provider)(nil)
+
+// ImageLimits are the limits build fits each request's images to.
+func (p *provider) ImageLimits(context.Context) (llm.ImageLimits, error) { return p.imageLimits, nil }
+
 func (p *provider) Call(ctx context.Context, req llm.Request) (*llm.Response, error) {
 	contents, config, err := p.build(req)
 	if err != nil {

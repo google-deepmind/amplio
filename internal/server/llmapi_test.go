@@ -86,13 +86,58 @@ func TestLending_RequiresItsOwnToken(t *testing.T) {
 	h, _ := lending(t, srv, nil)
 	// "secret" is the SERVER token in newTestServer: it must not open this door,
 	// or the container would need a credential that also starts runs.
-	for _, tok := range []string{"", "secret", "wrong"} {
-		if got := post(t, h, "/generate", tok, `{"model":"vertex:x"}`).Code; got != http.StatusUnauthorized {
-			t.Errorf("token %q = %d, want 401", tok, got)
+	for _, path := range []string{"/generate", "/limits"} {
+		for _, tok := range []string{"", "secret", "wrong"} {
+			if got := post(t, h, path, tok, `{"model":"vertex:x"}`).Code; got != http.StatusUnauthorized {
+				t.Errorf("%s with token %q = %d, want 401", path, tok, got)
+			}
+		}
+		if got := post(t, h, path, lendToken, `{"model":"vertex:x"}`).Code; got != http.StatusOK {
+			t.Errorf("%s with the lending token = %d, want 200", path, got)
 		}
 	}
-	if got := post(t, h, "/generate", lendToken, `{"model":"vertex:x"}`).Code; got != http.StatusOK {
-		t.Errorf("lending token = %d, want 200", got)
+}
+
+// limitedMock is a model with image limits, as the Claude and Gemini providers
+// have.
+type limitedMock struct {
+	*llm.MockProvider
+	lim llm.ImageLimits
+}
+
+func (m limitedMock) ImageLimits(context.Context) (llm.ImageLimits, error) { return m.lim, nil }
+
+// TestLending_ServesImageLimits: a caller learns the lent model's image limits,
+// so it fits its images before sending them rather than shipping every image in
+// its history for this server to drop.
+func TestLending_ServesImageLimits(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	lim := llm.ImageLimits{MaxImages: 600, MaxImageBytes: 10 << 20, MaxTotalBytes: 20_000_000}
+	var built []string
+	h := srv.LendingHandler(lendToken, func(spec string) (llm.Provider, error) {
+		built = append(built, spec)
+		return limitedMock{&llm.MockProvider{Model: spec, Responses: []llm.Response{{Content: "ok"}}}, lim}, nil
+	}, nil)
+
+	w := post(t, h, "/limits", lendToken, `{"model":"vertex:x"}`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(),
+		`"image_limits":{"max_images":600,"max_image_bytes":10485760,"max_total_bytes":20000000}`) {
+		t.Errorf("POST /limits = %d %s, want the model's limits", w.Code, w.Body)
+	}
+	// The menu is the allowlist here as for /generate.
+	if w := post(t, h, "/limits", lendToken, `{"model":"vertex:secret-model"}`); w.Code != http.StatusForbidden || len(built) != 1 {
+		t.Errorf("a model nobody offered = %d, built %v; want 403 and nothing built", w.Code, built)
+	}
+
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+	t.Setenv(bridge.DefaultTokenEnv, lendToken)
+	p, err := bridge.NewBridge("vertex:x", 4096, url.Values{"url": {ts.URL}}, nil)
+	if err != nil {
+		t.Fatalf("NewBridge: %v", err)
+	}
+	if got, err := p.(llm.ImageLimiter).ImageLimits(t.Context()); err != nil || got != lim {
+		t.Errorf("the caller learned %+v, %v; want %+v", got, err, lim)
 	}
 }
 
@@ -257,6 +302,14 @@ func TestLending_AnnouncesEachModelOnce(t *testing.T) {
 
 	srv, _, _ := newTestServer(t)
 	h, _ := lending(t, srv, nil)
+	// A caller asks for the image limits before its first image: that spends
+	// nothing, so it is not the generation to announce.
+	if got := post(t, h, "/limits", lendToken, `{"model":"vertex:x"}`).Code; got != http.StatusOK {
+		t.Fatalf("/limits status = %d", got)
+	}
+	if n := strings.Count(buf.String(), "lending: first generation"); n != 0 {
+		t.Errorf("a /limits request announced a generation:\n%s", buf.String())
+	}
 	for range 3 {
 		if got := post(t, h, "/generate", lendToken, `{"model":"vertex:x"}`).Code; got != http.StatusOK {
 			t.Fatalf("status = %d", got)

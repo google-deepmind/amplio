@@ -31,7 +31,8 @@ import (
 // credentials and one outbound channel, reaching a workstation that has them.
 //
 // It lives on a SEPARATE LISTENER (config lend_llm), and that is the important
-// part. The lending listener serves generations, embeddings and the model list.
+// part. The lending listener serves generations, embeddings, the model list and
+// the models' image limits.
 //
 // The protocol lives in internal/llm/bridge, and these are the paths any bridge
 // serves (bridges/README.md), so a caller need not know whether it is talking to
@@ -45,7 +46,8 @@ func (s *Server) LendingHandler(token string, newProvider func(spec string) (llm
 	s.lendProvider = newProvider
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /generate", lendAuth(token, bridge.GenerateHandler(s.resolveLentModel)))
+	mux.HandleFunc("POST /generate", lendAuth(token, bridge.GenerateHandler(s.resolveLentGeneration)))
+	mux.HandleFunc("POST /limits", lendAuth(token, bridge.LimitsHandler(s.resolveLentModel)))
 	if embedder != nil {
 		// Absent an embedder the route is absent too: recall needs one, and a
 		// caller is better told 404 than handed vectors from nowhere.
@@ -80,18 +82,34 @@ func lendAuth(token string, next http.HandlerFunc) http.HandlerFunc {
 // server offers" and "what it will run for you" cannot drift apart. See llm.Menu
 // for the resolution rule and why the caller may not supply a client block.
 func (s *Server) resolveLentModel(ctx context.Context, handle string) (llm.Provider, error) {
+	provider, _, err := s.lentModel(ctx, handle)
+	return provider, err
+}
+
+// lentModel is resolveLentModel, also returning the spec the handle resolved to.
+func (s *Server) lentModel(ctx context.Context, handle string) (llm.Provider, string, error) {
 	custom, err := s.store.ListCustomModels(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read the model menu: %w", err)
+		return nil, "", fmt.Errorf("read the model menu: %w", err)
 	}
 	menu := llm.Menu{Specs: append(append([]string{}, s.defaults.LLMs...), custom...)}
 	spec, err := menu.Resolve(handle)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	provider, err := s.lendProvider(spec)
 	if err != nil {
-		return nil, fmt.Errorf("build %s: %w", spec, err)
+		return nil, "", fmt.Errorf("build %s: %w", spec, err)
+	}
+	return provider, spec, nil
+}
+
+// resolveLentGeneration is resolveLentModel for /generate, the request that
+// spends the credentials, so the one to announce.
+func (s *Server) resolveLentGeneration(ctx context.Context, handle string) (llm.Provider, error) {
+	provider, spec, err := s.lentModel(ctx, handle)
+	if err != nil {
+		return nil, err
 	}
 	// INFO once per model, DEBUG for the rest. The operator should learn that
 	// something started spending their credentials, and on what — but a line per

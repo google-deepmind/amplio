@@ -108,6 +108,23 @@ func (t *httpTransport) post(ctx context.Context, path string, body []byte) (*ht
 	return resp, nil
 }
 
+func (t *httpTransport) probe(ctx context.Context, path string, body []byte, timeout time.Duration) (*http.Response, error) {
+	return timed(ctx, timeout, func(ctx context.Context) (*http.Response, error) { return t.post(ctx, path, body) })
+}
+
+// timed runs a request under timeout, keeping its context until the response
+// body is closed.
+func timed(ctx context.Context, timeout time.Duration, do func(context.Context) (*http.Response, error)) (*http.Response, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	resp, err := do(ctx)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	resp.Body = &cancelCloser{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
+}
+
 // NewBridge builds a provider that dials a bridge. The model position is the
 // HANDLE: it is forwarded verbatim (plus any model args) and deliberately not
 // interpreted here, because the far end may not be an amplio and is in any case
