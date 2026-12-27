@@ -604,7 +604,14 @@ func extractTarget(prog string, args []string) string {
 		return shortenPath(f)
 	case "sleep":
 		if len(args) > 0 {
-			return args[0] + "s"
+			// sleep reads a bare number as seconds but also takes a unit
+			// suffix (30s, 5m, 2h, 1d) or "infinity": only a bare number
+			// needs the "s" spelled out.
+			d := args[0]
+			if d != "" && d[len(d)-1] >= '0' && d[len(d)-1] <= '9' {
+				return d + "s"
+			}
+			return d
 		}
 		return ""
 	case "curl", "wget":
