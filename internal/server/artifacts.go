@@ -68,6 +68,10 @@ const maxArtifactWalk = 20000
 // and symlink escapes).
 func (s *Server) handleArtifacts(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if !validRunID(id) {
+		writeErr(w, http.StatusBadRequest, "invalid run id")
+		return
+	}
 	sub := cleanArtifactSub(r.URL.Query().Get("path"))
 
 	base := config.ArtifactDir(id)
@@ -135,6 +139,10 @@ func (s *Server) handleArtifacts(w http.ResponseWriter, r *http.Request) {
 // via os.Root, and capped at maxArtifactWalk entries.
 func (s *Server) handleArtifactsAll(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if !validRunID(id) {
+		writeErr(w, http.StatusBadRequest, "invalid run id")
+		return
+	}
 	base := config.ArtifactDir(id)
 	root, err := os.OpenRoot(base)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -200,6 +208,10 @@ func (s *Server) handleArtifactFile(w http.ResponseWriter, r *http.Request) {
 // sandboxed (CSP + nosniff) so agent-written HTML/SVG can't execute JS in the
 // dashboard origin; non-displayable types are sent as a download.
 func (s *Server) serveArtifactFile(w http.ResponseWriter, r *http.Request, id, sub string) {
+	if !validRunID(id) {
+		writeErr(w, http.StatusBadRequest, "invalid run id")
+		return
+	}
 	if sub == "" {
 		writeErr(w, http.StatusBadRequest, "path is required")
 		return
@@ -337,4 +349,11 @@ func contentDisposition(inline bool, name string) string {
 // os.Root rejects any escape regardless.
 func cleanArtifactSub(p string) string {
 	return strings.TrimPrefix(p, "/")
+}
+
+// validRunID reports whether id is one plain path segment: net/http unescapes
+// a path value, so an encoded "%2F.." arrives as a separator or parent
+// reference that would step out of the run's directory under the data dir.
+func validRunID(id string) bool {
+	return id != "" && !strings.ContainsAny(id, `/\`) && !strings.Contains(id, "..")
 }

@@ -407,3 +407,40 @@ func TestArtifactDir_IsPureAndReadsDoNotCreate(t *testing.T) {
 		t.Errorf("a GET created %s", path)
 	}
 }
+
+// A run id is a path value net/http unescapes, so an encoded "../" must not
+// reach the artifact directory lookup: without the guard a token-less viewer
+// could list or read any directory outside the artifacts dir. The blob route
+// rejects the same ids.
+//
+// Not parallel: config.SetDataDir pins the data dir for the whole process.
+func TestServer_Artifacts_RejectsTraversalRunID(t *testing.T) {
+	base := t.TempDir()
+	config.SetDataDir(filepath.Join(base, "data"))
+	t.Cleanup(func() { config.SetDataDir("") })
+	secret := filepath.Join(base, "secret")
+	if err := os.MkdirAll(secret, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secret, "leak.txt"), []byte("top secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, _, _ := newTestServer(t)
+	h := srv.Handler()
+	for _, path := range []string{
+		"/api/runs/..%2F..%2Fsecret/artifacts",
+		"/api/runs/..%2F..%2Fsecret/artifacts/all",
+		"/api/runs/..%2F..%2Fsecret/artifacts/raw?path=leak.txt",
+		"/api/runs/..%2F..%2Fsecret/artifacts/file/leak.txt",
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("GET %s = %d, want 400 (body %q)", path, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "top secret") {
+			t.Errorf("GET %s leaked the file outside the artifact dir", path)
+		}
+	}
+}

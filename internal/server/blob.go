@@ -30,7 +30,7 @@ import (
 // to avoid serving agent-influenced bytes as inline HTML.
 func (s *Server) handleBlob(w http.ResponseWriter, r *http.Request) {
 	id, key := r.PathValue("id"), r.PathValue("key")
-	if strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") {
+	if !validRunID(id) {
 		writeErr(w, http.StatusBadRequest, "invalid run id")
 		return
 	}
