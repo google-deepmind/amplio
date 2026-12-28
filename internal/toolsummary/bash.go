@@ -575,7 +575,11 @@ func extractTarget(prog string, args []string) string {
 		if p := flagVal(args, "-e", "--regexp"); p != "" {
 			return p
 		}
-		return firstNonFlag(args, map[string]bool{"-e": true, "-m": true, "--include": true, "--exclude": true, "-A": true, "-B": true, "-C": true})
+		valFlags := grepValFlags
+		if prog == "rg" {
+			valFlags = rgValFlags
+		}
+		return firstNonFlag(args, valFlags)
 	case "find", "fd", "locate":
 		if g := flagVal(args, "-name", "-iname"); g != "" {
 			return g
@@ -597,6 +601,19 @@ func extractTarget(prog string, args []string) string {
 		}
 		return ""
 	case "python", "python3", "node":
+		// The code given with -c (python) or -e/-p (node) is inline, not a file.
+		inline := map[string]bool{"-c": true}
+		if prog == "node" {
+			inline = map[string]bool{"-e": true, "--eval": true, "-p": true, "--print": true}
+		}
+		for _, a := range args {
+			if inline[a] {
+				return "(inline)"
+			}
+			if !strings.HasPrefix(a, "-") {
+				break
+			}
+		}
 		f := firstNonFlag(args, nil)
 		if f == "" || f == "-" {
 			return "(inline)"
@@ -622,7 +639,7 @@ func extractTarget(prog string, args []string) string {
 		return flagVal(args, "--query")
 	}
 	if subcmdTools[prog] {
-		sub := firstNonFlag(args, nil)
+		sub := firstNonFlag(args, subcmdValFlags[prog])
 		if prog == "blaze" || prog == "bazel" || prog == "go" {
 			for _, a := range args {
 				if strings.HasPrefix(a, "//") || strings.HasPrefix(a, "./") || strings.Contains(a, ":") || strings.Contains(a, "/") {
@@ -648,6 +665,34 @@ func extractTarget(prog string, args []string) string {
 }
 
 var urlHost = regexp.MustCompile(`^https?://([^/]+)`)
+
+// grepValFlags and rgValFlags are the flags that take a separate value, so the
+// value (a count, glob, type or file) isn't mistaken for the pattern. rg's -t,
+// -T and -g take a value; grep's -T is a switch.
+var grepValFlags = map[string]bool{
+	"-e": true, "-m": true, "--max-count": true, "--include": true,
+	"--exclude": true, "--exclude-dir": true, "-A": true, "-B": true, "-C": true,
+	"--after-context": true, "--before-context": true, "--context": true,
+}
+
+var rgValFlags = map[string]bool{
+	"-e": true, "-m": true, "--max-count": true, "-A": true, "-B": true, "-C": true,
+	"--after-context": true, "--before-context": true, "--context": true,
+	"-g": true, "--glob": true, "--iglob": true, "-t": true, "--type": true,
+	"-T": true, "--type-not": true, "-j": true, "--threads": true,
+	"--max-depth": true, "-M": true, "--max-columns": true,
+}
+
+// subcmdValFlags are global flags that take a value before the subcommand,
+// such as the directory in `git -C repo status`.
+var subcmdValFlags = map[string]map[string]bool{
+	"git":     {"-C": true, "-c": true, "--git-dir": true, "--work-tree": true, "--namespace": true},
+	"jj":      {"-R": true, "--repository": true, "--at-op": true, "--at-operation": true, "--config": true},
+	"hg":      {"-R": true, "--repository": true, "--cwd": true, "--config": true},
+	"go":      {"-C": true},
+	"kubectl": {"-n": true, "--namespace": true, "--context": true, "--kubeconfig": true},
+	"docker":  {"-H": true, "--host": true, "--context": true, "--config": true},
+}
 
 func looksLikeFile(a string) bool {
 	if strings.Contains(a, "/") {
