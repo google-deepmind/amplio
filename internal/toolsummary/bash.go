@@ -608,7 +608,11 @@ func extractTarget(prog string, args []string) string {
 		}
 		return ""
 	case "curl", "wget":
-		u := firstNonFlag(args, map[string]bool{"-o": true, "-O": true, "-H": true, "-X": true, "-d": true, "--data": true})
+		valFlags := curlValFlags
+		if prog == "wget" {
+			valFlags = wgetValFlags
+		}
+		u := firstNonFlag(args, valFlags)
 		if m := urlHost.FindStringSubmatch(u); m != nil {
 			return m[1]
 		}
@@ -647,7 +651,33 @@ func extractTarget(prog string, args []string) string {
 	return ""
 }
 
-var urlHost = regexp.MustCompile(`^https?://([^/]+)`)
+// urlHost captures a URL's host (with any port), skipping userinfo so a
+// credential in the URL never reaches the chip.
+var urlHost = regexp.MustCompile(`^https?://(?:[^/?#@]*@)?([^/?#]+)`)
+
+// curlValFlags and wgetValFlags are the flags that take a separate value, so
+// the value (a credential, header, request body, output file…) isn't mistaken
+// for the URL. The two differ: curl's -O is a plain switch, wget's names the
+// output file, and wget's -r/-c/-b/-m/-x are switches.
+var curlValFlags = map[string]bool{
+	"-o": true, "--output": true, "-H": true, "--header": true,
+	"-X": true, "--request": true, "-d": true, "--data": true, "--data-raw": true,
+	"--data-binary": true, "--data-urlencode": true, "--json": true,
+	"-F": true, "--form": true, "-u": true, "--user": true, "-A": true,
+	"--user-agent": true, "-e": true, "--referer": true, "-b": true,
+	"--cookie": true, "-c": true, "--cookie-jar": true, "-T": true,
+	"--upload-file": true, "-w": true, "--write-out": true, "-m": true,
+	"--max-time": true, "--connect-timeout": true, "-x": true, "--proxy": true,
+	"--retry": true, "-r": true, "--range": true, "-K": true, "--config": true,
+}
+
+var wgetValFlags = map[string]bool{
+	"-O": true, "--output-document": true, "-o": true, "--output-file": true,
+	"-P": true, "--directory-prefix": true, "-U": true, "--user-agent": true,
+	"--header": true, "--user": true, "--password": true, "-t": true,
+	"--tries": true, "-T": true, "--timeout": true, "-e": true, "--execute": true,
+	"--post-data": true, "--body-data": true, "-i": true, "--input-file": true,
+}
 
 func looksLikeFile(a string) bool {
 	if strings.Contains(a, "/") {
