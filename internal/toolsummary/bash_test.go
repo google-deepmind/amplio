@@ -86,3 +86,38 @@ func TestBashSummary(t *testing.T) {
 		})
 	}
 }
+
+// TestBashSummaryFetchTarget pins the fetch chip to the URL's host: a curl or
+// wget flag that takes a value (a credential, a header, a request body, an
+// output file) must not be shown in its place, and neither must userinfo in
+// the URL itself.
+func TestBashSummaryFetchTarget(t *testing.T) {
+	cases := []struct {
+		name, cmd, want string
+	}{
+		{"user credential", `curl -u admin:s3cret https://api.example.com/v1`, "api.example.com"},
+		{"long user credential", `curl --user admin:s3cret https://api.example.com/v1`, "api.example.com"},
+		{"header", `curl -H "Authorization: Bearer tok" https://api.example.com/v1`, "api.example.com"},
+		{"long header", `curl --header "Authorization: Bearer tok" https://api.example.com/v1`, "api.example.com"},
+		{"data-raw body", `curl -s --data-raw '{"a":1}' https://api.example.com/v1`, "api.example.com"},
+		{"json body", `curl -sS --json '{"a":1}' https://api.example.com/v1`, "api.example.com"},
+		{"form field", `curl -F file=@report.pdf https://api.example.com/upload`, "api.example.com"},
+		{"user agent", `curl -A probe/1.0 https://api.example.com/v1`, "api.example.com"},
+		{"long output", `curl --output out.json https://api.example.com/v1`, "api.example.com"},
+		{"cookie", `curl -b session=abc123 https://api.example.com/v1`, "api.example.com"},
+		{"userinfo in url", `curl https://admin:s3cret@api.example.com/v1`, "api.example.com"},
+		{"url with query", `curl "https://api.example.com?q=1"`, "api.example.com"},
+		{"wget header", `wget --header "Authorization: Bearer tok" https://example.com/x`, "example.com"},
+		{"wget output", `wget -O out.html https://example.com/x`, "example.com"},
+		{"curl remote name", `curl -O https://example.com/pkg.tar.gz`, "example.com"},
+		{"wget recursive", `wget -r https://example.com/docs/`, "example.com"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v, tg := BashSummary(tc.cmd)
+			if v != "fetch" || tg != tc.want {
+				t.Errorf("BashSummary(%q) = %q, %q; want %q, %q", tc.cmd, v, tg, "fetch", tc.want)
+			}
+		})
+	}
+}
