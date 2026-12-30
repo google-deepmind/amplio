@@ -315,3 +315,19 @@ func TestResolvePath(t *testing.T) {
 		}
 	}
 }
+
+func TestViewIDRequiresCompleteUniqueView(t *testing.T) {
+	for _, tc := range []struct{ name, src, args string }{
+		{"default", "unique\n", `{"path":"f.txt"}`},
+		{"duplicate", "A\nB\nA\n", `{"path":"f.txt","end_line":1,"show_view_id":true}`},
+		{"truncated", strings.Repeat("a", maxOutputBytes), `{"path":"f.txt","show_view_id":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := tmpFile(t, "f.txt", tc.src)
+			res := New(filepath.Dir(path), "").ParseAndExecute(t.Context(), tc.args)
+			if res.IsError || strings.Contains(res.Content, "view_id=") {
+				t.Fatalf("unexpected view: %.100s", res.Content)
+			}
+		})
+	}
+}

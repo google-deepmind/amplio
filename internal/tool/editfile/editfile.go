@@ -19,7 +19,7 @@
 //   - str_replace (kind "" / "str_replace"): find a literal old_text in the
 //     search window and swap it for new_text. old_text="" creates a new file.
 //   - replace (kind "replace"): replace the inclusive line range addressed by
-//     content-hash anchors [at_from..at_to] with new_text (new_text="" deletes).
+//     content-hash anchors [at_from..at_to] or a whole view_id with new_text.
 //   - insert_before / insert_after (kind "insert_before"|"insert_after"): splice
 //     new_text before/after the anchored line. #BOF/#EOF sentinels prepend/append.
 //
@@ -54,7 +54,7 @@ type Params struct {
 // is a flat struct rather than a JSON discriminated union, so fields not used by
 // a given kind are simply omitted from the call.
 type Edit struct {
-	Kind string `json:"kind,omitempty" jsonschema_description:"Edit kind: '' or 'str_replace' (find/replace old_text); 'replace' (replace anchor line range at_from..at_to); 'insert_before'/'insert_after' (splice new_text around anchored line)."`
+	Kind string `json:"kind,omitempty" jsonschema_description:"Edit kind: '' or 'str_replace' (find/replace old_text); 'replace' (replace at_from..at_to or a whole view_id); 'insert_before'/'insert_after' (splice new_text around anchored line)."`
 
 	// str_replace fields.
 	OldText            string `json:"old_text,omitempty" jsonschema_description:"str_replace: exact text to find. Empty string creates a new file with new_text."`
@@ -62,6 +62,9 @@ type Edit struct {
 	ExpectedMatchCount int    `json:"expected_match_count,omitempty" jsonschema_description:"str_replace: required number of occurrences (default 1). Set N>1 for multi-site rename."`
 	StartLine          *int   `json:"start_line,omitempty" jsonschema_description:"str_replace: 1-indexed inclusive lower bound to narrow the search window."`
 	EndLine            *int   `json:"end_line,omitempty" jsonschema_description:"str_replace: 1-indexed inclusive upper bound to narrow the search window."`
+
+	// A complete view is an alternative to an explicit pair of anchors.
+	ViewID *string `json:"view_id,omitempty" jsonschema_description:"replace: copy the view_id from view_file(show_view_id=true) to replace that entire range. Requires unchanged bytes. Omit at_from and at_to."`
 
 	// Anchor fields (replace / insert_before / insert_after).
 	AtFrom string `json:"at_from,omitempty" jsonschema_description:"anchor edits: content-hash anchor of the target line from view_file(show_anchors=true), e.g. #a3f1c0. Ambiguous anchors matching several lines are detected and reported with a clear error — use line number @N (#a3f1c0@42) to break the collision (prefer w/o @N unless collision happens). #BOF/#EOF sentinels for inserts only."`
@@ -96,7 +99,8 @@ func New(cwd, artifactDir string) *tool.Tool {
 			"across line-number shifts from earlier edits, so a batch "+
 			"of anchor edits in one call stays valid even as they move each other around. "+
 			"Kinds: {kind:'replace',at_from,at_to,new_text} replaces the inclusive line "+
-			"range (new_text='' deletes); {kind:'insert_before'|'insert_after',at_from,new_text} splices "+
+			"range (new_text='' deletes). For a whole view use {kind:'replace',view_id,new_text} from "+
+			"view_file(show_view_id=true) to check every line including the interior. {kind:'insert_before'|'insert_after',at_from,new_text} splices "+
 			"around the anchored line (#BOF/#EOF prepend/append). Use view_file(show_anchors=true) "+
 			"first to read current #hashes. To self-verify an anchor edit (recommended when "+
 			"editing from #hashes you didn't just view), add expect_at_from (and expect_at_to for a "+
@@ -163,6 +167,14 @@ func execute(cwd, artifactDir string, params *Params) (*tool.Result, error) {
 		return errResult("malformed_args", "too many edits (max 64)"), nil
 	}
 
+	// Validate before the create-file fast path. A misplaced view ID
+	// must never turn an intended replacement into file creation.
+	for i, edit := range params.Edits {
+		if edit.ViewID != nil && (edit.Kind != "replace" || edit.AtFrom != "" || edit.AtTo != "" ||
+			edit.OldText != "" || edit.StartLine != nil || edit.EndLine != nil || edit.ExpectedMatchCount != 0) {
+			return errResult("malformed_args", fmt.Sprintf("edit #%d: use view_id only with kind replace and no other selector", i+1)), nil
+		}
+	}
 	path := resolvePath(cwd, artifactDir, params.Path)
 
 	// Handle file creation (str_replace with old_text == "" for the single
@@ -229,7 +241,7 @@ func execute(cwd, artifactDir string, params *Params) (*tool.Result, error) {
 			continue
 		}
 		ensureAnchors()
-		rec, errRes := resolveAnchorEdit(content, i, edit, snapshotLines, snapshotAnchors)
+		rec, errRes := resolveAnchorEdit(path, content, i, edit, snapshotLines, snapshotAnchors)
 		if errRes != nil {
 			return withBatchAbortNote(errRes), nil
 		}
@@ -730,7 +742,7 @@ func checkExpect(lines []string, idx int, expect, which string, i int) *tool.Res
 
 // resolveAnchorEdit resolves an anchor-addressed replace/insert edit into one
 // byte-splice record. nLines is len(lines).
-func resolveAnchorEdit(content string, i int, edit Edit, lines, anchors []string) (resolvedEdit, *tool.Result) {
+func resolveAnchorEdit(path, content string, i int, edit Edit, lines, anchors []string) (resolvedEdit, *tool.Result) {
 	nLines := len(lines)
 	offsets := lineByteOffsets(content)
 
@@ -777,27 +789,9 @@ func resolveAnchorEdit(content string, i int, edit Edit, lines, anchors []string
 		return resolvedEdit{start: byteStart, end: byteStart, newText: newText, editIndex: i}, nil
 
 	case "replace":
-		posFrom, err := anchor.ResolveAnchor(edit.AtFrom, anchors, nLines)
-		if err != nil {
-			return resolvedEdit{}, anchorErrResult(i, err)
-		}
-		if posFrom < 0 || posFrom >= nLines {
-			return resolvedEdit{}, badSentinelResult(i, edit.Kind)
-		}
-		atTo := edit.AtTo
-		if atTo == "" {
-			atTo = edit.AtFrom
-		}
-		posTo, err := anchor.ResolveAnchor(atTo, anchors, nLines)
-		if err != nil {
-			return resolvedEdit{}, anchorErrResult(i, err)
-		}
-		if posTo < 0 || posTo >= nLines {
-			return resolvedEdit{}, badSentinelResult(i, edit.Kind)
-		}
-		if posFrom > posTo {
-			return resolvedEdit{}, errResult("malformed_args",
-				fmt.Sprintf("edit #%d: at_from resolves to line %d which is AFTER at_to at line %d", i+1, posFrom+1, posTo+1))
+		posFrom, posTo, resErr := resolveReplace(path, content, i, edit, lines, anchors)
+		if resErr != nil {
+			return resolvedEdit{}, resErr
 		}
 		if errRes := checkExpect(lines, posFrom, edit.ExpectAtFrom, "expect_at_from", i); errRes != nil {
 			return resolvedEdit{}, errRes
@@ -825,6 +819,40 @@ func resolveAnchorEdit(content string, i int, edit Edit, lines, anchors []string
 		return resolvedEdit{}, errResult("malformed_args",
 			fmt.Sprintf("edit #%d: unknown kind %q", i+1, edit.Kind))
 	}
+}
+
+func resolveReplace(path, content string, i int, edit Edit, lines, anchors []string) (int, int, *tool.Result) {
+	if edit.ViewID != nil {
+		first, last, ok := anchor.ResolveView(*edit.ViewID, path, content, lines, anchors)
+		if !ok {
+			return 0, 0, errResult("stale_view", fmt.Sprintf("edit #%d: view_id is invalid, changed, or ambiguous. Read the range again with view_file(show_view_id=true).", i+1))
+		}
+		return first, last, nil
+	}
+	nLines := len(lines)
+	posFrom, err := anchor.ResolveAnchor(edit.AtFrom, anchors, nLines)
+	if err != nil {
+		return 0, 0, anchorErrResult(i, err)
+	}
+	if posFrom < 0 || posFrom >= nLines {
+		return 0, 0, badSentinelResult(i, edit.Kind)
+	}
+	atTo := edit.AtTo
+	if atTo == "" {
+		atTo = edit.AtFrom
+	}
+	posTo, err := anchor.ResolveAnchor(atTo, anchors, nLines)
+	if err != nil {
+		return 0, 0, anchorErrResult(i, err)
+	}
+	if posTo < 0 || posTo >= nLines {
+		return 0, 0, badSentinelResult(i, edit.Kind)
+	}
+	if posFrom > posTo {
+		return 0, 0, errResult("malformed_args",
+			fmt.Sprintf("edit #%d: at_from resolves to line %d which is AFTER at_to at line %d", i+1, posFrom+1, posTo+1))
+	}
+	return posFrom, posTo, nil
 }
 
 // badSentinelResult is returned when a #BOF/#EOF sentinel is used in a replace,

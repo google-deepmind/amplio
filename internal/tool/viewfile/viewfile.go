@@ -60,6 +60,7 @@ type Params struct {
 	// small read double as the produce-side of an anchor edit without a second
 	// view, while keeping large/whole-file reads clean.
 	ShowAnchors *bool `json:"show_anchors,omitempty" jsonschema_description:"Show content-hash anchors per line (for edit_file anchor edits). Omit for auto (on for small views); set true/false to force."`
+	ShowViewID  bool  `json:"show_view_id,omitempty" jsonschema_description:"Request a view_id to replace the complete displayed text range with edit_file. Choose start_line and end_line precisely. Omitted for ambiguous or truncated views."`
 }
 
 // New builds the view_file tool. cwd anchors relative paths; artifactDir is the
@@ -133,13 +134,16 @@ func execute(cwd, artifactDir string, params *Params) (*tool.Result, error) {
 	if isImage(path) {
 		// Only an EXPLICIT show_anchors=true is an error; the AUTO default (nil)
 		// silently means "no anchors" for images.
+		if params.ShowViewID {
+			return &tool.Result{Content: "Error: show_view_id requires a text file.", IsError: true}, nil
+		}
 		if params.ShowAnchors != nil && *params.ShowAnchors {
 			return &tool.Result{Content: "Error: show_anchors is not supported for image files.", IsError: true}, nil
 		}
 		return viewImage(path, info.Size())
 	}
 
-	return viewText(path, info.Size(), params.StartLine, params.EndLine, params.ShowAnchors)
+	return viewText(path, info.Size(), params.StartLine, params.EndLine, params.ShowAnchors, params.ShowViewID)
 }
 
 func isImage(path string) bool {
@@ -176,7 +180,7 @@ func viewImage(path string, size int64) (*tool.Result, error) {
 	}, nil
 }
 
-func viewText(path string, size int64, startLine, endLine *int, showAnchors *bool) (*tool.Result, error) {
+func viewText(path string, size int64, startLine, endLine *int, showAnchors *bool, showViewID bool) (*tool.Result, error) {
 	// Refuse to read an arbitrarily large file into memory. The output is capped
 	// (maxOutputBytes) but only AFTER reading + line-splitting the whole file, so
 	// without this guard a multi-hundred-MB file would be slurped and split
@@ -207,11 +211,8 @@ func viewText(path string, size int64, startLine, endLine *int, showAnchors *boo
 		}
 	}
 
-	lines := strings.Split(string(data), "\n")
-	// Remove trailing empty line from split (file ending with \n).
-	if len(lines) > 0 && lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
+	text := string(data)
+	lines, hadTrailingNewline := anchor.SplitTextForAnchors(text)
 	totalLines := len(lines)
 
 	// Validate and apply line range.
@@ -258,10 +259,11 @@ func viewText(path string, size int64, startLine, endLine *int, showAnchors *boo
 		rangeNote = fmt.Sprintf(" (showing lines %d-%d of %d)", start, end, totalLines)
 	}
 
+	var anchors []string
+	if anchorsOn || showViewID {
+		anchors = anchor.ComputeAnchors(lines)
+	}
 	if anchorsOn {
-		// Compute anchors for ALL lines (needed for correct window hashing).
-		anchors := anchor.ComputeAnchors(lines)
-		_, hadTrailingNewline := anchor.SplitTextForAnchors(string(data))
 		fp := anchor.FileFingerprint(lines, hadTrailingNewline)
 		fmt.Fprintf(&b, "file_fingerprint=%s\n", fp)
 		fmt.Fprintf(&b, "File: %s%s\n", path, rangeNote)
@@ -275,6 +277,18 @@ func viewText(path string, size int64, startLine, endLine *int, showAnchors *boo
 		}
 	}
 
+	// Append the ID only if the entire view and the ID fit. Never issue
+	// a reference that could replace text beyond the rendered output.
+	if showViewID && b.Len() <= maxOutputBytes {
+		id := anchor.ViewID(path, text, lines, anchors, start-1, end)
+		note := "view_id=" + id + "\n"
+		if id == "" {
+			note = "No unique view ID. Widen the range or use line anchors.\n"
+		}
+		if b.Len()+len(note) <= maxOutputBytes {
+			b.WriteString(note)
+		}
+	}
 	content := b.String()
 	if len(content) > maxOutputBytes {
 		// Back the cut off to a UTF-8 boundary so we never emit a split rune
