@@ -46,9 +46,8 @@ var verdictDelta = map[string]int{
 // AttributeLessons applies the score deltas for lessons the agent loaded during
 // the run, at most once per (run, lesson). The per-lesson verdicts were produced
 // inline by the phase summarizer (lesson_verdicts on each phase_summary, judged
-// against the raw chunk events); this is a pure DB pass with NO LLM call. When a
-// lesson is judged in multiple phases, the MOST-RECENT phase's verdict wins (the
-// phase with the most accumulated context). Returns the number scored.
+// against the raw chunk events). Each session contributes its latest valid
+// verdict for that lesson. Returns the number scored.
 func AttributeLessons(ctx context.Context, deps Deps, runID string) (int, error) {
 	if deps.LessonIndex == nil {
 		return 0, nil // lessons system off
@@ -57,8 +56,8 @@ func AttributeLessons(ctx context.Context, deps Deps, runID string) (int, error)
 	if err != nil {
 		return 0, fmt.Errorf("get phase summaries: %w", err)
 	}
-	verdicts := collectLessonVerdicts(phases)
-	if len(verdicts) == 0 {
+	votes := collectLessonVotes(phases)
+	if len(votes) == 0 {
 		return 0, nil
 	}
 
@@ -68,8 +67,8 @@ func AttributeLessons(ctx context.Context, deps Deps, runID string) (int, error)
 	}
 
 	// Deterministic order so the pass is reproducible.
-	ids := make([]string, 0, len(verdicts))
-	for id := range verdicts {
+	ids := make([]string, 0, len(votes))
+	for id := range votes {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
@@ -82,7 +81,7 @@ func AttributeLessons(ctx context.Context, deps Deps, runID string) (int, error)
 		if _, err := deps.Store.GetLesson(ctx, id); err != nil {
 			continue // deleted/missing → nothing to score
 		}
-		verdict := verdicts[id]
+		verdict := votes[id].verdict()
 		delta := verdictDelta[verdict]
 		if delta != 0 {
 			if err := deps.Store.AddToLessonScore(ctx, id, delta); err != nil {
@@ -92,7 +91,8 @@ func AttributeLessons(ctx context.Context, deps Deps, runID string) (int, error)
 		}
 		if err := deps.Store.AppendObservation(ctx, db.ObservationRecord{
 			ObsID: lessonAttributionKind + "-" + id, RunID: runID, Kind: lessonAttributionKind,
-			Data: map[string]any{"verdict": verdict, "delta": delta}, CreatedAt: time.Now().UTC(),
+			Data:      map[string]any{"verdict": verdict, "delta": delta, "votes": votes[id]},
+			CreatedAt: time.Now().UTC(),
 		}); err != nil {
 			slog.Warn("attribute: write sentinel failed", "lesson_id", id, "error", err)
 		}
@@ -134,32 +134,58 @@ func lessonIDFromHandle(handle string) string {
 	return strings.TrimPrefix(h, lessonHandlePrefix)
 }
 
-// collectLessonVerdicts walks the run's phases in order and returns the verdict
-// per lesson id, MOST-RECENT phase winning (by session_id, end_step). Only
-// recognized verdicts are kept; unknown/empty are ignored.
-func collectLessonVerdicts(phases []db.ObservationRecord) map[string]string {
-	ordered := make([]db.ObservationRecord, len(phases))
-	copy(ordered, phases)
-	sort.Slice(ordered, func(i, j int) bool {
-		if ordered[i].SessionID != ordered[j].SessionID {
-			return ordered[i].SessionID < ordered[j].SessionID
-		}
-		return obsStep(ordered[i]) < obsStep(ordered[j])
-	})
-	out := map[string]string{}
-	for _, p := range ordered {
+// lessonVotes counts sessions by verdict. Keep the counts in the attribution
+// record so a split vote can be distinguished from unanimous neutrality.
+type lessonVotes map[string]int
+
+// verdict takes the median on the existing score scale (-3, -1, 0, +1).
+// For an even split choose the point between the two middle scores closest
+// to zero. A score moves only when a majority agrees on its direction.
+func (v lessonVotes) verdict() string {
+	negative := v["harmful"] + v["unhelpful"]
+	half := (negative + v["neutral"] + v["helpful"]) / 2
+	switch {
+	case v["harmful"] > half:
+		return "harmful"
+	case negative > half:
+		return "unhelpful"
+	case v["helpful"] > half:
+		return "helpful"
+	default:
+		return "neutral"
+	}
+}
+
+// Step numbers are local to a session. Compare them only within a session,
+// then count each session once per lesson, regardless of its name or length.
+func collectLessonVotes(phases []db.ObservationRecord) map[string]lessonVotes {
+	type key struct{ session, lesson string }
+	type vote struct {
+		step    int
+		verdict string
+	}
+	latest := make(map[key]vote)
+	for _, p := range phases {
+		step := obsStep(p)
 		for _, v := range phaseVerdicts(p.Data) {
 			id := lessonIDFromHandle(v.handle)
-			if id == "" {
+			if _, ok := verdictDelta[v.verdict]; !ok || id == "" {
 				continue
 			}
-			if _, ok := verdictDelta[v.verdict]; !ok {
-				continue // unknown verdict; skip rather than default
+			k := key{p.SessionID, id}
+			if prev, ok := latest[k]; !ok || step >= prev.step {
+				latest[k] = vote{step, v.verdict}
 			}
-			out[id] = v.verdict // later phase overwrites earlier (most-recent wins)
 		}
 	}
-	return out
+	votes := make(map[string]lessonVotes)
+	for k, v := range latest {
+		if votes[k.lesson] == nil {
+			votes[k.lesson] = make(lessonVotes)
+		}
+		votes[k.lesson][v.verdict]++
+	}
+	return votes
 }
 
 func obsStep(rec db.ObservationRecord) int {

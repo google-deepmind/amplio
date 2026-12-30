@@ -153,6 +153,9 @@ func TestAttributeLessons_MostRecentPhaseWins(t *testing.T) {
 		[]map[string]any{{"handle": "lesson:L3", "verdict": "unhelpful"}})
 	addPhaseWithVerdicts(t, store, 3, 4, "Later", "second try",
 		[]map[string]any{{"handle": "lesson:L3", "verdict": "helpful"}})
+	// A later invalid judgment must not erase the last valid one.
+	addPhaseWithVerdicts(t, store, 5, 6, "Last", "unknown",
+		[]map[string]any{{"handle": "lesson:L3", "verdict": "unknown"}})
 	ix := builtLessonIndex(t, store, emb)
 	deps := Deps{Store: store, LessonIndex: ix}
 
@@ -165,5 +168,68 @@ func TestAttributeLessons_MostRecentPhaseWins(t *testing.T) {
 	must(t, err)
 	if l.Score != 1 {
 		t.Fatalf("score = %d, want +1 (later 'helpful' wins over earlier 'unhelpful')", l.Score)
+	}
+}
+
+// A child's name sorting before or after its parent must not change the score.
+func TestAttributeLessons_SessionNames(t *testing.T) {
+	for _, other := range []string{"ace-ant", "vivid-vole"} {
+		t.Run(other, func(t *testing.T) {
+			ctx := t.Context()
+			store := newStore(t)
+			emb := embed.Mock{Dim: 16}
+			seedVerdictLesson(t, store, emb, "L", "helpful")
+			must(t, store.CreateSession(ctx, db.SessionRecord{
+				RunID: "r", SessionID: other, ParentID: "main-agent", AgentType: "standard_agent", Status: db.SessionConcluded,
+			}))
+			// Repeated phases in one session must not outweigh the other.
+			addPhaseWithVerdicts(t, store, 3, 4, "Later", "still helpful", []map[string]any{{"handle": "L", "verdict": "helpful"}})
+			step := 1
+			must(t, store.AppendObservation(ctx, db.ObservationRecord{
+				ObsID: "phase_summary-" + other + "-1", RunID: "r", SessionID: other, Kind: phaseSummaryKind, Step: &step,
+				Data:      map[string]any{"lesson_verdicts": []map[string]any{{"handle": "lesson:L", "verdict": "harmful"}}},
+				CreatedAt: time.Now().UTC(),
+			}))
+			deps := Deps{Store: store, LessonIndex: builtLessonIndex(t, store, emb)}
+			for _, want := range []int{1, 0} {
+				n, err := AttributeLessons(ctx, deps, "r")
+				must(t, err)
+				if n != want {
+					t.Fatalf("scored %d lessons, want %d", n, want)
+				}
+			}
+			lesson, err := store.GetLesson(ctx, "L")
+			must(t, err)
+			if lesson.Score != 0 {
+				t.Fatalf("score = %d, want 0 for split vote", lesson.Score)
+			}
+			rows, err := store.GetObservations(ctx, "r", db.ObsFilter{Kind: lessonAttributionKind})
+			must(t, err)
+			if len(rows) != 1 || rows[0].Data["verdict"] != "neutral" {
+				t.Fatalf("unexpected attribution: %+v", rows)
+			}
+			votes, ok := rows[0].Data["votes"].(map[string]any)
+			if !ok || len(votes) != 2 || votes["helpful"] != float64(1) || votes["harmful"] != float64(1) {
+				t.Errorf("votes = %v, want one helpful and one harmful", votes)
+			}
+		})
+	}
+}
+
+func TestLessonVotes(t *testing.T) {
+	for _, tc := range []struct {
+		votes lessonVotes
+		want  string
+	}{
+		{lessonVotes{"harmful": 2, "helpful": 1}, "harmful"},
+		{lessonVotes{"harmful": 1, "unhelpful": 1}, "unhelpful"},
+		{lessonVotes{"harmful": 1, "unhelpful": 1, "helpful": 1}, "unhelpful"},
+		{lessonVotes{"unhelpful": 1, "neutral": 1}, "neutral"},
+		{lessonVotes{"harmful": 1, "helpful": 1}, "neutral"},
+		{lessonVotes{"helpful": 2, "neutral": 1}, "helpful"},
+	} {
+		if got := tc.votes.verdict(); got != tc.want {
+			t.Errorf("votes %v: got %q, want %q", tc.votes, got, tc.want)
+		}
 	}
 }
