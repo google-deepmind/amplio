@@ -350,13 +350,13 @@ func (a *EventLoopAgent) resumeConclude(ctx context.Context, call event.ToolCall
 	// The context the call's turn answered: what came before it.
 	for i, r := range events {
 		if ae, ok := r.Event.(*event.AssistantEvent); ok {
-			if tc, ok := ae.ConcludeCall(); ok && tc.ID == call.ID {
+			if tc, ok := ae.ConcludeCall(); ok && r.Step == step && tc.ID == call.ID {
 				events = events[:i]
 				break
 			}
 		}
 	}
-	withdrawn, superseded, err := a.supersededSince(ctx, call.ID)
+	withdrawn, superseded, err := a.supersededSince(ctx, db.ToolCallKey{Step: step, ID: call.ID})
 	if err != nil {
 		return false, err
 	}
@@ -386,12 +386,12 @@ func (a *EventLoopAgent) resumeConclude(ctx context.Context, call event.ToolCall
 	return false, a.env.Store.MarkStepFinalized(ctx, a.env.RunID, a.cfg.SessionID, step)
 }
 
-// supersededSince reports whether the candidate of the conclude call callID
+// supersededSince reports whether the candidate of the conclude call
 // was withdrawn by a set, replace or clear after the call in the stream, and
 // if so the call's answer. Not when the candidate went to the verifier after
 // that change (a change that landed before the attempt took the verification
 // lock, which made it the new version's candidate).
-func (a *EventLoopAgent) supersededSince(ctx context.Context, callID string) (string, bool, error) {
+func (a *EventLoopAgent) supersededSince(ctx context.Context, call db.ToolCallKey) (string, bool, error) {
 	events, err := a.env.Store.GetEvents(ctx, a.env.RunID, a.cfg.SessionID, db.EventFilter{})
 	if err != nil {
 		return "", false, err
@@ -402,7 +402,7 @@ func (a *EventLoopAgent) supersededSince(ctx context.Context, callID string) (st
 	for _, r := range events {
 		switch e := r.Event.(type) {
 		case *event.AssistantEvent:
-			if tc, ok := e.ConcludeCall(); ok && tc.ID == callID {
+			if tc, ok := e.ConcludeCall(); ok && r.Step == call.Step && tc.ID == call.ID {
 				called = true
 			}
 		case *event.VerifyEvent:

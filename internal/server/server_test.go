@@ -822,6 +822,26 @@ func waitForSession(t *testing.T, store db.Store, sid string) {
 	t.Fatalf("session %q did not appear", sid)
 }
 
+func TestChatReusedToolCallID(t *testing.T) {
+	turn := &event.AssistantEvent{ToolCalls: []event.ToolCall{{ID: "call_0", Name: "bash"}}}
+	events := []db.EventRecord{
+		{Step: 1, Event: turn},
+		{Step: 1, Event: &event.ToolResultEvent{ToolCallID: "call_0"}},
+		{Step: 2, Event: turn},
+		{Step: 2, Event: &event.ToolResultEvent{ToolCallID: "call_0", IsError: true}},
+		{Step: 3, Event: turn},
+	}
+	msgs := (&Server{}).projectChatBubbles(t.Context(), events, 0, nil, nil)
+	if len(msgs) != 3 {
+		t.Fatalf("got %d messages, want 3", len(msgs))
+	}
+	for i, m := range msgs {
+		if len(m.ToolCalls) != 1 || m.ToolCalls[0].Completed != (i < 2) || m.ToolCalls[0].Errored != (i == 1) {
+			t.Errorf("step %d: calls = %+v, want success, error, pending in order", i+1, m.ToolCalls)
+		}
+	}
+}
+
 func TestServer_ChatProjection(t *testing.T) {
 	t.Parallel()
 	srv, _, store := newTestServer(t)

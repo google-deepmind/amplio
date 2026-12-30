@@ -267,6 +267,13 @@ type ReportGrade struct {
 	CreatedAt time.Time // when that iteration's report was written
 }
 
+// ToolCallKey identifies a tool call within a session. Providers may reuse
+// an ID on a later turn, so results must match both the step and the ID.
+type ToolCallKey struct {
+	Step int
+	ID   string
+}
+
 type EventRecord struct {
 	EventID    string
 	SessionID  string

@@ -225,13 +225,13 @@ var errRedelivering = errors.New("the verifier kept giving its verdict on an ear
 // candidate. told counts the times it was told so since (Redelivered). An
 // attempt after a turn of work isn't one: the verifier checked something.
 func redelivered(events []db.EventRecord, result string) (again bool, told int) {
-	answered := map[string]bool{} // conclude calls a verification hold answered
+	answered := map[db.ToolCallKey]bool{} // conclude calls a verification hold answered
 	candidate := false
 	for i := len(events) - 1; i >= 0; i-- {
 		switch e := events[i].Event.(type) {
 		case *event.ToolResultEvent:
 			if e.Check == event.CheckVerify {
-				answered[e.ToolCallID] = true
+				answered[db.ToolCallKey{Step: events[i].Step, ID: e.ToolCallID}] = true
 				if !candidate {
 					told++
 				}
@@ -245,7 +245,7 @@ func redelivered(events []db.EventRecord, result string) (again bool, told int) 
 			}
 		case *event.AssistantEvent:
 			tc, ok := e.ConcludeCall()
-			if !ok || !answered[tc.ID] {
+			if !ok || !answered[db.ToolCallKey{Step: events[i].Step, ID: tc.ID}] {
 				return false, told // a turn of work, or a call not held over a candidate
 			}
 			if candidate {

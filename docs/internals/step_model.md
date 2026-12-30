@@ -124,7 +124,8 @@ The step model makes crash recovery deterministic from DB state alone:
   → ToolResults. Tool results are appended per-tool as each finishes (so a
   slow/blocking tool like `await_event` doesn't hide the others' completion),
   hence they are stored in completion order. This is fine because results are
-  matched to their tool calls by `tool_call_id` when context is rebuilt for the
-  next LLM call — order is immaterial to the provider.
+  matched by `tool_call_id` within the declaring step. A provider can reuse
+  an ID in a later step. During crash recovery, only a result at the same
+  step can satisfy the call.
 - Compaction keeps step 0 events across all generations. Steps 1+ are
   filtered by `generation == current_generation`.

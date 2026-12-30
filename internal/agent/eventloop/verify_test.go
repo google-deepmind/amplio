@@ -1408,9 +1408,18 @@ func TestVerify_SameVerdictAfterCheckingCounts(t *testing.T) {
 // without a verdict, as a crash does, rather than hold the agent or pass what
 // it never checked: not a round, and the agent's conclude() re-engages it.
 func TestVerify_VerifierThatKeepsRedeliveringStops(t *testing.T) {
-	gate := make(chan struct{}, 8)
 	again := concludeTurn("PASS: 42 is right")
-	vLLM := &enteredLLM{gatedLLM: &gatedLLM{MockProvider: turns(again, again, again, again,
+	t.Run("reused ID", func(t *testing.T) {
+		testRedeliveringStops(t, func() llm.Response { return again })
+	})
+	t.Run("distinct IDs", func(t *testing.T) {
+		testRedeliveringStops(t, func() llm.Response { return concludeTurn("PASS: 42 is right") })
+	})
+}
+
+func testRedeliveringStops(t *testing.T, again func() llm.Response) {
+	gate := make(chan struct{}, 8)
+	vLLM := &enteredLLM{gatedLLM: &gatedLLM{MockProvider: turns(again(), again(), again(), again(),
 		concludeTurn("PASS: 42 m, with its unit")), gate: gate}}
 	r := newVerifyRig(t, vLLM)
 	done := r.start(turns(concludeTurn("It is 42."), concludeTurn("It is 42 m."), concludeTurn("")), setBy("boss", "", 3))
@@ -1431,6 +1440,9 @@ func TestVerify_VerifierThatKeepsRedeliveringStops(t *testing.T) {
 	if cr := r.result(); cr.Content != "It is 42 m." || len(cr.Notes) != 1 || cr.Notes[0].Kind != event.NoteVerified ||
 		vLLM.CallCount() != 5 {
 		t.Errorf("child_result = %+v after %d verifier calls, want candidate 2 verified by the fifth", cr, vLLM.CallCount())
+	}
+	if results := concludeResultsOf(r.store, r.runID, v); len(results) != 5 || results[3] != errRedelivering.Error() {
+		t.Errorf("verifier results = %q, want the fourth call answered with the stop reason", results)
 	}
 	if st := r.state(); st.Rejections != 0 {
 		t.Errorf("rejections = %d, want none: a stop isn't a round", st.Rejections)
@@ -2776,6 +2788,60 @@ func TestVerify_LateVerdictRecordedStale(t *testing.T) {
 	}
 }
 
+// Like a provider that numbers calls from zero on every turn.
+func reusedConclude(result string) *event.AssistantEvent {
+	return &event.AssistantEvent{ToolCalls: []event.ToolCall{{
+		ID: "call_0", Name: event.ConcludeTool, Arguments: concludeTurn(result).ToolCalls[0].Arguments,
+	}}}
+}
+
+// A verification change between two calls with the same ID withdrew
+// the first candidate only. The second call must still deliver its result.
+func TestVerify_RestartReusedConcludeID(t *testing.T) {
+	r := newVerifyRig(t, script())
+	ctx := t.Context()
+	if err := r.store.CreateSession(ctx, db.SessionRecord{RunID: r.runID, SessionID: "worker", ParentID: "boss",
+		AgentType: "standard_agent", Status: db.SessionOngoing}); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := r.store.AdvanceStep(ctx, r.runID, "worker"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.store.FinalizeStep(ctx, r.runID, "worker", 1, []event.Event{
+		setBy("boss", "", 3), reusedConclude("old"),
+		&event.ToolResultEvent{ToolCallID: "call_0", Content: "withdrawn", Check: event.CheckVerify},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []event.Event{&event.VerifyEvent{Action: event.VerifyClear, By: "boss"}, reusedConclude("new")} {
+		if err := r.store.AppendEventAtStep(ctx, r.runID, "worker", 2, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	aLLM := turns()
+	r.wait(r.start(aLLM, nil))
+	if got := r.result(); got.Content != "new" || aLLM.CallCount() != 0 {
+		t.Fatalf("result = %q, calls = %d, want new without another model call", got.Content, aLLM.CallCount())
+	}
+}
+
+// The second call was held for verification. Its result must not turn the
+// first call's leftover-work reminder into a verification hold.
+func TestRedeliveredReusedToolCallID(t *testing.T) {
+	events := []db.EventRecord{
+		{Step: 1, Event: reusedConclude("first")},
+		{Step: 1, Event: &event.ToolResultEvent{ToolCallID: "call_0", Check: event.CheckLeftovers}},
+		{Step: 2, Event: &event.UserEvent{Check: event.CheckVerify}},
+		{Step: 2, Event: reusedConclude("second")},
+		{Step: 2, Event: &event.ToolResultEvent{ToolCallID: "call_0", Check: event.CheckVerify}},
+	}
+	if again, told := redelivered(events, "first"); again || told != 1 {
+		t.Fatalf("redelivered = %v, %d, want false, 1", again, told)
+	}
+}
+
 // A restarted conclude call is superseded by a set, replace or clear after it
 // only if its candidate didn't go to the verifier after that change: a change
 // that landed before the attempt took the verification lock made the
@@ -2808,7 +2874,7 @@ func TestSupersededSince(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			text, superseded, err := r.workerAgent().supersededSince(ctx, call.ID)
+			text, superseded, err := r.workerAgent().supersededSince(ctx, db.ToolCallKey{Step: 0, ID: call.ID})
 			if err != nil || superseded != c.superseded {
 				t.Fatalf("superseded = %v (%q), %v; want %v", superseded, text, err, c.superseded)
 			}

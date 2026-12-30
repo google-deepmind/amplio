@@ -15,11 +15,13 @@
 package eventloop
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -372,13 +374,13 @@ func (a *EventLoopAgent) reconcileResume(ctx context.Context, sess *db.SessionRe
 	// every tool_call with no matching result, or the next LLM call is rejected
 	// for unmatched tool_use. Written at the declaring AssistantEvent's step so
 	// results stay grouped with it.
-	if err := a.repairOrphanToolCalls(ctx, events, rp.open); err != nil {
+	if err := a.repairOrphanToolCalls(ctx, events, rp); err != nil {
 		return false, rp, fmt.Errorf("repair orphans: %w", err)
 	}
 
-	// Finalize any complete-but-unfinalized step. After orphan repair every
-	// declared tool call has a result, so each step bearing an AssistantEvent is
-	// complete. Because results are now appended per-tool (not in one finalizing
+	// Finalize any complete-but-unfinalized step. After repair, the
+	// only call that can still lack a result is the open conclude call.
+	// Because results are now appended per-tool (not in one finalizing
 	// write), a crash can leave a fully-resulted step unfinalized — results
 	// durable, MarkStepFinalized never reached. Finalizing the latest such step
 	// here makes recovery deterministic rather than relying on a later turn to
@@ -497,40 +499,35 @@ func (a *EventLoopAgent) reconcileResume(ctx context.Context, sess *db.SessionRe
 	return false, rp, nil
 }
 
-// repairOrphanToolCalls appends a placeholder ToolResultEvent for every tool_call
-// id (across the current context) that has no matching result, at the step of the
-// AssistantEvent that declared it, except an open conclude call the loop
-// resumes (open). Idempotent.
-func (a *EventLoopAgent) repairOrphanToolCalls(ctx context.Context, events []db.EventRecord, open *event.ToolCall) error {
-	declaredStep := map[string]int{}
-	hasResult := map[string]bool{}
-	if open != nil {
-		hasResult[open.ID] = true
-	}
+// repairOrphanToolCalls answers interrupted calls at their declaring step.
+// The open conclude call is resumed separately. Repeating the repair is safe.
+func (a *EventLoopAgent) repairOrphanToolCalls(ctx context.Context, events []db.EventRecord, rp resumePoint) error {
+	// Each step's assistant precedes its results, which can arrive in any order.
+	pending := make(map[db.ToolCallKey]bool)
 	for _, rec := range events {
 		switch e := rec.Event.(type) {
 		case *event.AssistantEvent:
 			for _, tc := range e.ToolCalls {
-				declaredStep[tc.ID] = rec.Step
+				pending[db.ToolCallKey{Step: rec.Step, ID: tc.ID}] = true
 			}
 		case *event.ToolResultEvent:
-			hasResult[e.ToolCallID] = true
+			delete(pending, db.ToolCallKey{Step: rec.Step, ID: e.ToolCallID})
 		}
 	}
-	orphans := make([]string, 0)
-	for id := range declaredStep {
-		if !hasResult[id] {
-			orphans = append(orphans, id)
-		}
+	if rp.open != nil {
+		delete(pending, db.ToolCallKey{Step: rp.openStep, ID: rp.open.ID})
 	}
-	sort.Strings(orphans) // deterministic insertion order
-	for _, id := range orphans {
+	// Keep the insertion order deterministic even across multiple interrupted steps.
+	orphans := slices.SortedFunc(maps.Keys(pending), func(x, y db.ToolCallKey) int {
+		return cmp.Or(cmp.Compare(x.Step, y.Step), cmp.Compare(x.ID, y.ID))
+	})
+	for _, call := range orphans {
 		evt := &event.ToolResultEvent{
-			ToolCallID: id,
+			ToolCallID: call.ID,
 			Content:    "[Tool execution interrupted by process crash; no result available.]",
 			IsError:    true,
 		}
-		if err := a.env.Store.AppendEventAtStep(ctx, a.env.RunID, a.cfg.SessionID, declaredStep[id], evt); err != nil {
+		if err := a.env.Store.AppendEventAtStep(ctx, a.env.RunID, a.cfg.SessionID, call.Step, evt); err != nil {
 			return err
 		}
 	}
@@ -848,7 +845,7 @@ func (a *EventLoopAgent) loop(ctx context.Context, rp resumePoint) error {
 	if rp.open != nil {
 		done, err := a.resumeConclude(ctx, *rp.open, rp.openStep)
 		if err != nil {
-			return a.recordFailure(ctx, fmt.Errorf("resume conclude: %w", err))
+			return a.recordConcludeFailure(ctx, *rp.open, fmt.Errorf("resume conclude: %w", err))
 		}
 		if done {
 			return nil
@@ -979,7 +976,7 @@ func (a *EventLoopAgent) loop(ctx context.Context, rp resumePoint) error {
 			if call, ok := a.concludeCallOf(resp.ToolCalls, toolMap); ok {
 				done, err := a.concludeCall(ctx, events, call, callStep)
 				if err != nil {
-					return a.recordFailure(ctx, fmt.Errorf("conclude: %w", err))
+					return a.recordConcludeFailure(ctx, call, fmt.Errorf("conclude: %w", err))
 				}
 				if done {
 					return nil
@@ -1636,10 +1633,21 @@ func (a *EventLoopAgent) cascadeCancelChildren(reason string) {
 	}
 }
 
+// A verifier stopped for repeating a stale verdict has finished this call.
+// Commit its error result with the crash so a later candidate can revive
+// the verifier without resuming the same failed call.
+func (a *EventLoopAgent) recordConcludeFailure(ctx context.Context, call event.ToolCall, err error) error {
+	if !errors.Is(err, errRedelivering) {
+		return a.recordFailure(ctx, err)
+	}
+	result := &event.ToolResultEvent{ToolCallID: call.ID, Content: errRedelivering.Error(), IsError: true}
+	return a.recordFailure(ctx, err, db.SelfEvent{Event: result, Step: a.callStep})
+}
+
 // recordFailure marks the session crashed and notifies the parent, atomically
 // recording the error on its own stream. Children are kept alive (no cascade) so
 // they resume under the parent on restart.
-func (a *EventLoopAgent) recordFailure(ctx context.Context, err error) error {
+func (a *EventLoopAgent) recordFailure(ctx context.Context, err error, self ...db.SelfEvent) error {
 	a.logger.Error("agent failure", "error", err)
 	// A cancelled ctx means shutdown or a canceller-driven cancel: "stop now,
 	// status already handled, return" — never record a crash (that would clobber
@@ -1656,8 +1664,8 @@ func (a *EventLoopAgent) recordFailure(ctx context.Context, err error) error {
 	if errors.Is(err, db.ErrStore) {
 		return err
 	}
+	self = append(self, db.SelfEvent{Event: &event.SystemEvent{Content: err.Error(), Marker: event.MarkerError}, Step: a.callStep})
 	_, _ = a.env.Store.TerminateAndNotifyParent(context.Background(), a.env.RunID, a.cfg.SessionID,
-		a.cfg.ParentID, db.SessionCrashed, err.Error(), nil,
-		db.SelfEvent{Event: &event.SystemEvent{Content: err.Error(), Marker: event.MarkerError}, Step: a.callStep})
+		a.cfg.ParentID, db.SessionCrashed, err.Error(), nil, self...)
 	return err
 }
