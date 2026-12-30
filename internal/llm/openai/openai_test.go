@@ -910,6 +910,77 @@ func TestConvertMessages_ToolResultImages(t *testing.T) {
 	}
 }
 
+func TestConvertMessages_ParallelToolResultImagesCoalescedAfterRun(t *testing.T) {
+	t.Run("first result has image", func(t *testing.T) {
+		msgs := convertMessages(llm.Request{
+			Messages: []llm.Message{
+				{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+					{ID: "c1", Name: "view", Arguments: `{"path":"a.png"}`},
+					{ID: "c2", Name: "read", Arguments: `{"path":"b.txt"}`},
+				}},
+				{Role: llm.RoleToolResult, ToolCallID: "c1", Content: "img1",
+					Attachments: []llm.Attachment{{MimeType: "image/png", Base64Data: "AAAA"}}},
+				{Role: llm.RoleToolResult, ToolCallID: "c2", Content: "text2"},
+				{Role: llm.RoleUser, Content: "next"},
+			},
+		})
+		if len(msgs) != 5 {
+			t.Fatalf("messages = %d, want 5 (assistant, tool, tool, image-carrier, user): %#v", len(msgs), msgs)
+		}
+		wantRoles := []string{"assistant", "tool", "tool", "user", "user"}
+		for i, want := range wantRoles {
+			if got := msgs[i].(map[string]any)["role"]; got != want {
+				t.Errorf("msgs[%d].role = %v, want %q", i, got, want)
+			}
+		}
+		if msgs[1].(map[string]any)["tool_call_id"] != "c1" || msgs[2].(map[string]any)["tool_call_id"] != "c2" {
+			t.Errorf("tool_call_ids = (%v, %v), want (c1, c2)", msgs[1].(map[string]any)["tool_call_id"], msgs[2].(map[string]any)["tool_call_id"])
+		}
+		parts := msgs[3].(map[string]any)["content"].([]any)
+		if len(parts) != 1 {
+			t.Fatalf("image carrier parts = %d, want 1", len(parts))
+		}
+		if url := parts[0].(map[string]any)["image_url"].(map[string]any)["url"]; url != "data:image/png;base64,AAAA" {
+			t.Errorf("image url = %v, want data:image/png;base64,AAAA", url)
+		}
+		if msgs[4].(map[string]any)["content"] != "next" {
+			t.Errorf("following user content = %v, want next", msgs[4].(map[string]any)["content"])
+		}
+	})
+
+	t.Run("multiple results have images", func(t *testing.T) {
+		msgs := convertMessages(llm.Request{
+			Messages: []llm.Message{
+				{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+					{ID: "c1", Name: "view", Arguments: `{}`},
+					{ID: "c2", Name: "view", Arguments: `{}`},
+				}},
+				{Role: llm.RoleToolResult, ToolCallID: "c1", Content: "img1",
+					Attachments: []llm.Attachment{{MimeType: "image/png", Base64Data: "AAAA"}}},
+				{Role: llm.RoleToolResult, ToolCallID: "c2", Content: "img2",
+					Attachments: []llm.Attachment{{MimeType: "image/jpeg", Base64Data: "BBBB"}}},
+			},
+		})
+		if len(msgs) != 4 {
+			t.Fatalf("messages = %d, want 4 (assistant, tool, tool, single image-carrier): %#v", len(msgs), msgs)
+		}
+		if msgs[1].(map[string]any)["role"] != "tool" || msgs[2].(map[string]any)["role"] != "tool" {
+			t.Fatalf("tool messages not contiguous: %#v", msgs)
+		}
+		carrier := msgs[3].(map[string]any)
+		parts, ok := carrier["content"].([]any)
+		if carrier["role"] != "user" || !ok || len(parts) != 2 {
+			t.Fatalf("image carrier = %#v, want user turn with 2 image parts", carrier)
+		}
+		wantURLs := []string{"data:image/png;base64,AAAA", "data:image/jpeg;base64,BBBB"}
+		for i, want := range wantURLs {
+			if got := parts[i].(map[string]any)["image_url"].(map[string]any)["url"]; got != want {
+				t.Errorf("parts[%d] url = %v, want %q", i, got, want)
+			}
+		}
+	})
+}
+
 // newFromFlatArgs mirrors createProvider's split for tests that express a spec
 // as a single query.
 func newFromFlatArgs(model string, maxTokens int, args url.Values) (llm.Provider, error) {
