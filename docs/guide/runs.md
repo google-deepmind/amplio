@@ -292,6 +292,21 @@ still in force, so that tick isn't checked against what the loop used to ask;
 a version someone else set since is left alone. It is offered only where the
 session concludes: interactive agents and verifiers can't have it.
 
+## Replacing a viewed range
+
+When several agents work on a file, the lines inside a range can change
+while its endpoints stay the same. To check the entire range, an agent
+can call `view_file` with `start_line`, `end_line` and `show_view_id: true`.
+For a complete, uniquely identifiable view, the tool returns a `view_id`.
+The agent can pass it to `edit_file` on the same path in a `replace` edit
+with `new_text`, omitting `at_from` and `at_to`.
+
+The ID covers every byte of the displayed lines, including whitespace and
+the final line ending. The range can shift if an endpoint still identifies
+it. If the check fails, the whole batch is rejected with `stale_view` and
+the agent should read the range again. The check runs when resolving the
+edits and does not lock the file against later writes.
+
 ## Artifacts
 
 Every run gets a directory of its own, created with the run, exported to the

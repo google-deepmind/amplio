@@ -17,11 +17,13 @@ package editfile
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"amplio/internal/tool/anchor"
+	"amplio/internal/tool/viewfile"
 )
 
 // anchorsOf returns the per-line anchor hashes for src.
@@ -418,4 +420,76 @@ func TestExpect_OnStrReplaceRejected(t *testing.T) {
 	res, _ := runEdits(t, "alpha\nbeta\n",
 		`[{"old_text":"beta","new_text":"BETA","expect_at_from":"beta"}]`)
 	wantErrPrefix(t, res, "malformed_args")
+}
+
+func TestReplaceView(t *testing.T) {
+	const block = "A\nB\nC\nD\nE\nF\nG\nH\nI\n"
+	const src = "one\ntwo\n" + block
+	for _, tc := range []struct {
+		name, current, want string // empty want means stale
+	}{
+		{"same", src, "one\ntwo\nnew\n"},
+		{"shift", "extra\n" + src, "extra\none\ntwo\nnew\n"},
+		{"neighbor", "different\n" + block, "different\nnew\n"},
+		{"interior", strings.Replace(src, "E", "other work", 1), ""},
+		{"whitespace", strings.Replace(src, "E", "E ", 1), ""},
+		{"CRLF", strings.ReplaceAll(src, "\n", "\r\n"), ""},
+		{"final newline", strings.TrimSuffix(src, "\n"), ""},
+		{"duplicate", src + block, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := tmpFile(t, "f.txt", src)
+			dir := filepath.Dir(path)
+			view := viewfile.New(dir, "").ParseAndExecute(t.Context(),
+				`{"path":"f.txt","start_line":3,"end_line":11,"show_view_id":true}`)
+			_, id, ok := strings.Cut(view.Content, "view_id=")
+			if !ok {
+				t.Fatal(view.Content)
+			}
+			if err := os.WriteFile(path, []byte(tc.current), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			edits := fmt.Sprintf(`{"path":"f.txt","edits":[{"kind":"replace","view_id":%q,"new_text":"new"}]}`, strings.TrimSpace(id))
+			res := New(dir, "").ParseAndExecute(t.Context(), edits)
+			want := tc.want
+			if want == "" {
+				if !res.IsError || !strings.Contains(res.Content, "stale_view") {
+					t.Fatal(res.Content)
+				}
+				want = tc.current
+			} else if res.IsError {
+				t.Fatal(res.Content)
+			}
+			if got := readFile(t, path); got != want {
+				t.Errorf("got %q want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestInvalidViewID(t *testing.T) {
+	const src = "prefix\nbody\n"
+	path := tmpFile(t, "f.txt", src)
+	dir := filepath.Dir(path)
+	lines, _ := anchor.SplitTextForAnchors(src)
+	id := anchor.ViewID(path, src, lines, anchorsOf(src), 1, 2)
+	if id == "" {
+		t.Fatal("missing view ID")
+	}
+	otherID := anchor.ViewID(filepath.Join(dir, "other.txt"), src, lines, anchorsOf(src), 1, 2)
+	for _, tc := range []struct{ edits, code string }{
+		{`[{"kind":"replace","view_id":"","new_text":"new"}]`, "stale_view"},
+		{fmt.Sprintf(`[{"kind":"replace","view_id":%q,"new_text":"new"}]`, otherID), "stale_view"},
+		{fmt.Sprintf(`[{"kind":"replace","view_id":%q,"at_from":"#%s","new_text":"new"}]`, id, anchorsOf(src)[0]), "malformed_args"},
+		{fmt.Sprintf(`[{"old_text":"prefix","new_text":"edited"},{"kind":"replace","view_id":%q,"new_text":"new"}]`, id+"0"), "stale_view"},
+	} {
+		res := New(dir, "").ParseAndExecute(t.Context(), `{"path":"f.txt","edits":`+tc.edits+`}`)
+		if !res.IsError || !strings.Contains(res.Content, tc.code) || readFile(t, path) != src {
+			t.Errorf("%s: %s", tc.edits, res.Content)
+		}
+	}
+	create := New(dir, "").ParseAndExecute(t.Context(), `{"path":"new.txt","edits":[{"view_id":"bad","new_text":"new"}]}`)
+	if !create.IsError || !strings.Contains(create.Content, "malformed_args") {
+		t.Fatal(create.Content)
+	}
 }
