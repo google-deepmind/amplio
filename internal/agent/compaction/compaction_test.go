@@ -96,6 +96,39 @@ func TestCompact_ReturnsSummaryWithCuratedView(t *testing.T) {
 	}
 }
 
+func TestCompact_DrillDownRespectsBoundary(t *testing.T) {
+	s, runID := seed(t)
+	hq := &llm.MockProvider{Responses: []llm.Response{
+		{ToolCalls: []llm.ToolCall{
+			{ID: "open", Name: "session_steps", Arguments: `{"session_id":"s1"}`},
+			{ID: "page", Name: "session_steps", Arguments: `{"session_id":"s1","start_step":1,"end_step":2,"full":true,"cursor":"start"}`},
+		}},
+		{Content: "Summary."},
+	}}
+	if _, err := Compact(t.Context(), Deps{Store: s, HQ: hq, RunID: runID, SessionID: "s1"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	calls := hq.Recorded()
+	if len(calls) != 2 {
+		t.Fatalf("got %d calls, want 2", len(calls))
+	}
+	var results int
+	for _, msg := range calls[1].Messages {
+		if msg.Role == llm.RoleToolResult {
+			results++
+			if msg.ToolCallID == "page" && !strings.HasPrefix(msg.Content, "next=end\n") {
+				t.Errorf("expected one complete page, got %q", msg.Content)
+			}
+			if msg.IsError || !strings.Contains(msg.Content, "did step 1") || strings.Contains(msg.Content, "did step 2") {
+				t.Errorf("wanted only history through step 1, got %q", msg.Content)
+			}
+		}
+	}
+	if results != 2 {
+		t.Errorf("got %d tool results, want 2", results)
+	}
+}
+
 func TestCompact_EmptySummaryIsError(t *testing.T) {
 	s, runID := seed(t)
 	hq := &hqMock{out: "   "}

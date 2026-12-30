@@ -26,8 +26,11 @@ If an "EARLIER CONTEXT" block is present, treat it as established memory and fol
 it into a single cumulative summary — do not drop its facts.
 
 Use session_steps to look up exact details (ids, paths, error text) when the
-curated view is vague. Do NOT attempt to continue or perform the task — only
-summarize it.
+curated view is vague. For a large result, set full=true, cursor="start" and
+both start_step and end_step to the step you need. If you need more, repeat
+with the same range and the first line's next value as cursor. Stop when you
+have the detail or see next=end. Do NOT attempt to continue or perform the
+task — only summarize it.
 
 Output ONLY the summary prose (Markdown sections are fine). Do NOT add a
 preamble like "Here is the summary" or "I have enough detail ...".

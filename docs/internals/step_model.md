@@ -46,6 +46,23 @@ within and before that step. Notably, in an autonomous agentic loop, the agent
 mostly respond to tool call results, which are logically grouped to the
 previous step.
 
+## Inspecting a large step
+
+A step can contain more than the 32,000 characters that `session_steps`
+returns in one call, particularly when several tools finish together. To
+read through a large event and the remaining results, request a narrow range
+with `full=true`. This example reads step 3.
+
+```json
+{"session_id":"s1","start_step":3,"end_step":3,"full":true,"cursor":"start"}
+```
+
+The first line is `next=<cursor>`. Repeat the same request with that cursor
+until `next=end`. Joining the page bodies preserves all event headers and text,
+even if a page ends mid-line. If the events in the range change, restart at
+`"start"`. Each page rereads the selected range. During compaction, reads of
+the session being summarized stop at the summary boundary.
+
 ## Lifecycle Trace
 
 ### Autonomous Agent (with task)
