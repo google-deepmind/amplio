@@ -80,7 +80,10 @@ recall search.
   with `[skills] dirs` — see [configuration](configuration.md).
 - **Lessons** are mined automatically. When a run's report is generated, the
   critic extracts reusable lessons from what happened and files them in the
-  database, where later runs can find them.
+  database, where later runs can find them. When several sessions judge the
+  same lesson, each session contributes its latest judgment. A majority must
+  agree that the lesson helped or hurt for its score to change. For example,
+  one helpful and one harmful judgment leave the score unchanged.
 
 Both are ranked by the embedder `embed_model` names, by default the built-in
 local one; `embed_model = "none"` turns recall off, and amplio says which it is

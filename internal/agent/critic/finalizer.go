@@ -238,7 +238,7 @@ func (f *Finalizer) Generate(ctx context.Context, runID string) (report *RunRepo
 
 // maybeAttribute scores the lessons loaded during the run (once per (run, lesson),
 // via per-lesson sentinels in AttributeLessons). Reads loaded lessons from the
-// phase summaries' recall_engagements. Called under the per-run lock; best-effort.
+// phase summaries' lesson_verdicts. Called under the per-run lock; best-effort.
 func (f *Finalizer) maybeAttribute(ctx context.Context, deps Deps, runID string) {
 	n, err := AttributeLessons(ctx, deps, runID)
 	if err != nil {
