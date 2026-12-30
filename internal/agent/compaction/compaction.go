@@ -78,7 +78,7 @@ func Compact(ctx context.Context, deps Deps, boundaryStep int) (string, error) {
 	inspectDeps := &inspect.Deps{Store: deps.Store, RunID: deps.RunID}
 	summary, err := ephemeral.Run(ctx, ephemeral.Config{
 		LLM:              deps.HQ,
-		Tools:            []*tool.Tool{inspect.SessionSteps(inspectDeps)},
+		Tools:            []*tool.Tool{inspect.SessionStepsThrough(inspectDeps, deps.SessionID, boundaryStep)},
 		SystemPrompt:     systemPrompt(),
 		MaxIterations:    maxIterations,
 		ForceFinalAnswer: true,

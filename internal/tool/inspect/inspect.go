@@ -17,6 +17,7 @@ package inspect
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -605,31 +606,58 @@ const fullStepsBudget = 32000
 // event's header) that ends it when the events don't all fit.
 const fullStepsNoteRoom = 300
 
+// Reserve space for the next= line, including two decimal ints and 24 hex digits.
+const fullStepsPageBody = fullStepsBudget - 80
+
 type sessionStepsParams struct {
 	SessionID string `json:"session_id" jsonschema:"required" jsonschema_description:"Session ID to inspect"`
 	StartStep *int   `json:"start_step,omitempty" jsonschema_description:"Start step (inclusive)"`
 	EndStep   *int   `json:"end_step,omitempty" jsonschema_description:"End step (inclusive)"`
-	Full      bool   `json:"full,omitempty" jsonschema_description:"Show each event in full, line breaks kept, instead of one line cut to ~200 characters. A result that would pass 32,000 characters ends with a note giving the start_step to continue from."`
+	Full      bool   `json:"full,omitempty" jsonschema_description:"Show each event in full, line breaks kept, instead of one line cut to ~200 characters. Without a cursor, results over 32,000 characters stop at a step boundary or cut an oversized first step."`
+	Cursor    string `json:"cursor,omitempty" jsonschema_description:"With full=true and both step bounds, use 'start' to page through even a single large event. Repeat with the same range and the first line's next value until next=end."`
 	RunID     string `json:"run_id,omitempty" jsonschema_description:"Optional: a prior run's id to inspect instead of the current run."`
 }
 
 func SessionSteps(deps *Deps) *tool.Tool {
+	return sessionSteps(deps, "", nil)
+}
+
+// SessionStepsThrough keeps the compactor from reading inputs that arrived
+// after its boundary. Other sessions and runs have independent step numbers.
+func SessionStepsThrough(deps *Deps, sessionID string, step int) *tool.Tool {
+	return sessionSteps(deps, sessionID, &step)
+}
+
+func sessionSteps(deps *Deps, sessionID string, through *int) *tool.Tool {
 	return &tool.Tool{
 		Name: "session_steps",
 		Description: fmt.Sprintf("View events in a session, optionally filtered by step range. Shows one line "+
-			"per event with its step and type, cut to ~%d characters; set full=true to read the events in full.", stepsEventCap),
+			"per event with its step and type, cut to ~%d characters. Use full=true for details and "+
+			"cursor='start' with both step bounds to page through large events.", stepsEventCap),
 		ParamType: &sessionStepsParams{},
 		Execute: func(ctx context.Context, args json.RawMessage) (*tool.Result, error) {
 			params, errResult := tool.ParseArgs[sessionStepsParams](args)
 			if errResult != nil {
 				return errResult, nil
 			}
-			events, err := deps.Store.GetEvents(ctx, deps.run(params.RunID), params.SessionID, db.EventFilter{
+			if params.Cursor != "" && (!params.Full || params.StartStep == nil || params.EndStep == nil ||
+				*params.StartStep < 0 || *params.EndStep < *params.StartStep) {
+				return &tool.Result{IsError: true, Content: "Paging requires full=true and 0 <= start_step <= end_step."}, nil
+			}
+			runID := deps.run(params.RunID)
+			end := params.EndStep
+			if through != nil && runID == deps.RunID && params.SessionID == sessionID && (end == nil || *end > *through) {
+				end = through
+			}
+			events, err := deps.Store.GetEvents(ctx, runID, params.SessionID, db.EventFilter{
 				StartStep: params.StartStep,
-				EndStep:   params.EndStep,
+				EndStep:   end,
 			})
 			if err != nil {
 				return &tool.Result{Content: fmt.Sprintf("Error: %s", err), IsError: true}, nil
+			}
+			if params.Cursor != "" {
+				return fullEventsPage(db.KnownEvents(events), runID, params), nil
 			}
 			if len(events) == 0 {
 				return &tool.Result{Content: fmt.Sprintf("No events in session %s for the given range.", params.SessionID)}, nil
@@ -637,14 +665,14 @@ func SessionSteps(deps *Deps) *tool.Tool {
 
 			var b strings.Builder
 			fmt.Fprintf(&b, "Events in session %s", params.SessionID)
-			if params.StartStep != nil || params.EndStep != nil {
+			if params.StartStep != nil || end != nil {
 				fmt.Fprintf(&b, " (steps")
 				if params.StartStep != nil {
 					fmt.Fprintf(&b, " %d", *params.StartStep)
 				}
 				fmt.Fprint(&b, "-")
-				if params.EndStep != nil {
-					fmt.Fprintf(&b, "%d", *params.EndStep)
+				if end != nil {
+					fmt.Fprintf(&b, "%d", *end)
 				}
 				fmt.Fprint(&b, ")")
 			}
@@ -665,6 +693,52 @@ func SessionSteps(deps *Deps) *tool.Tool {
 	}
 }
 
+func fullEventHeader(e db.EventRecord) string {
+	return fmt.Sprintf("\n--- step %d · %s ---\n", e.Step, e.Event.EventType())
+}
+
+// fullEventsPage resumes at a byte within one rendered event. Events are append-only.
+// Check the ordered IDs as well as the requested range so a late result in an
+// earlier step can't silently shift a continuation onto a different event.
+func fullEventsPage(events []db.EventRecord, runID string, p *sessionStepsParams) *tool.Result {
+	cursor := func(index, offset int) string {
+		h := sha256.New()
+		fmt.Fprintf(h, "%q:%q:%d:%d:%d:%d", runID, p.SessionID, *p.StartStep, *p.EndStep, index, offset)
+		for _, e := range events {
+			fmt.Fprintf(h, ":%q", e.EventID)
+		}
+		return fmt.Sprintf("%d.%d.%x", index, offset, h.Sum(nil)[:12])
+	}
+	invalid := &tool.Result{IsError: true, Content: "Invalid or stale cursor. Restart with cursor=\"start\"."}
+	var index, offset int
+	if p.Cursor != "start" {
+		_, err := fmt.Sscanf(p.Cursor, "%d.%d.", &index, &offset)
+		if err != nil || index < 0 || index >= len(events) || offset < 0 || p.Cursor != cursor(index, offset) {
+			return invalid
+		}
+	}
+
+	var body strings.Builder
+	room := fullStepsPageBody
+	for ; index < len(events); index++ {
+		e := events[index]
+		block := fullEventHeader(e) + e.Event.ToText() + "\n"
+		if offset >= len(block) || !utf8.RuneStart(block[offset]) {
+			return invalid
+		}
+		for i := range block[offset:] {
+			if room == 0 {
+				body.WriteString(block[offset : offset+i])
+				return &tool.Result{Content: "next=" + cursor(index, offset+i) + "\n" + body.String()}
+			}
+			room--
+		}
+		body.WriteString(block[offset:])
+		offset = 0
+	}
+	return &tool.Result{Content: "next=end\n" + body.String()}
+}
+
 // writeFullEvents writes events in full while the result fits in
 // fullStepsBudget. At the first that doesn't, it stops if an earlier step is
 // shown, else cuts that event, as stopping would make no progress; either way
@@ -676,7 +750,7 @@ func writeFullEvents(b *strings.Builder, events []db.EventRecord) {
 	first := events[0].Step
 	used := utf8.RuneCountInString(b.String())
 	for i, e := range events {
-		header := fmt.Sprintf("\n--- step %d · %s ---\n", e.Step, e.Event.EventType())
+		header := fullEventHeader(e)
 		text := e.Event.ToText()
 		size := utf8.RuneCountInString(text)
 		room := fullStepsBudget - fullStepsNoteRoom - used

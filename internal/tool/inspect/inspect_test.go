@@ -531,6 +531,7 @@ func TestInspect_SkipsUnknownEvents(t *testing.T) {
 	for name, out := range map[string]string{
 		"session_steps":      SessionSteps(deps).ParseAndExecute(ctx, `{"session_id":"s1"}`).Content,
 		"session_steps full": SessionSteps(deps).ParseAndExecute(ctx, `{"session_id":"s1","full":true}`).Content,
+		"session_steps page": SessionSteps(deps).ParseAndExecute(ctx, `{"session_id":"s1","full":true,"start_step":0,"end_step":6,"cursor":"start"}`).Content,
 		"session_peek":       SessionPeek(deps).ParseAndExecute(ctx, `{"session_id":"s1","last_n_steps":3}`).Content,
 		"session_summary":    SessionSummary(deps).ParseAndExecute(ctx, `{"session_id":"s1"}`).Content,
 	} {
@@ -691,6 +692,103 @@ func TestSessionSteps_FullShowsWholeEvent(t *testing.T) {
 	if !strings.Contains(out, "--- step 0 · user ---") || strings.Contains(out, "[Stopped") || strings.Contains(out, "[Cut") {
 		t.Errorf("full mode should show every event and no note:\n%s", out)
 	}
+}
+
+func TestSessionSteps_PagesWithinStep(t *testing.T) {
+	s := openMem(t)
+	// Page one ends inside a multibyte result. Page two ends exactly at
+	// its final newline. Page three must start at the next result.
+	call := small("CALL")
+	large := &event.ToolResultEvent{ToolCallID: "t1", Content: strings.Repeat("a界🦊\n", 15000)}
+	first := "\n--- step 1 · assistant ---\n" + call.ToText() + "\n\n--- step 1 · tool_result ---\n"
+	padding := 2*fullStepsPageBody - utf8.RuneCountInString(first+large.ToText()+"\n")
+	large.Content += strings.Repeat("界", padding)
+	result := &event.ToolResultEvent{ToolCallID: "t2", Content: "RESULT"}
+	next := small("NEXT")
+	runID := seedSteps(t, s, nil, []event.Event{call, large, result}, []event.Event{next})
+	want := first + large.ToText() + "\n\n--- step 1 · tool_result ---\n" + result.ToText() +
+		"\n\n--- step 2 · assistant ---\n" + next.ToText() + "\n"
+
+	var got strings.Builder
+	cursor := "start"
+	for page := 1; cursor != "end"; page++ {
+		if page > 3 {
+			t.Fatal("expected three pages")
+		}
+		args := fmt.Sprintf(`,"start_step":1,"end_step":2,"full":true,"cursor":%q`, cursor)
+		out := steps(t, s, runID, args)
+		if err := overBudget(out); err != nil {
+			t.Error(err)
+		}
+		head, body, ok := strings.Cut(out, "\n")
+		if !ok || !strings.HasPrefix(head, "next=") || !utf8.ValidString(body) || body == "" {
+			t.Fatalf("invalid page %d", page)
+		}
+		if page == 3 && !strings.HasPrefix(body, "\n--- step 1 · tool_result ---\n") {
+			t.Error("expected the next tool result at the page boundary")
+		}
+		got.WriteString(body)
+		cursor = strings.TrimPrefix(head, "next=")
+		if page == 1 {
+			// Newer inputs must neither invalidate the cursor nor appear on later pages.
+			must(t, s.AppendEventAtStep(t.Context(), runID, "s1", 3, small("FRESH")))
+		}
+	}
+	if got.String() != want {
+		t.Error("joined pages differ from the complete events in steps 1-2")
+	}
+}
+
+func TestSessionStepsThrough_OtherSessions(t *testing.T) {
+	ctx := t.Context()
+	s := openMem(t)
+	runID := seedSteps(t, s, []event.Event{small("CURRENT")})
+	other := seedSteps(t, s, nil, []event.Event{small("OTHER RUN")})
+	must(t, s.CreateSession(ctx, db.SessionRecord{RunID: runID, SessionID: "s2", Status: db.SessionOngoing, CreatedAt: time.Now().UTC()}))
+	must(t, s.AppendEventAtStep(ctx, runID, "s2", 1, small("OTHER SESSION")))
+
+	read := SessionStepsThrough(&Deps{Store: s, RunID: runID}, "s1", 0)
+	for args, want := range map[string]string{
+		`{"session_id":"s2"}`: "OTHER SESSION",
+		fmt.Sprintf(`{"session_id":"s1","run_id":%q}`, other): "OTHER RUN",
+	} {
+		if got := read.ParseAndExecute(ctx, args); got.IsError || !strings.Contains(got.Content, want) {
+			t.Errorf("expected %q outside the compacted session, got %q", want, got.Content)
+		}
+	}
+}
+
+func TestSessionSteps_RejectsInvalidCursor(t *testing.T) {
+	s := openMem(t)
+	runID := seedSteps(t, s, []event.Event{big("LARGE", 40000)})
+	const args = `,"start_step":0,"end_step":0,"full":true`
+	out := steps(t, s, runID, args+`,"cursor":"start"`)
+	head, _, _ := strings.Cut(out, "\n")
+	cursor := strings.TrimPrefix(head, "next=")
+	if cursor == "end" || cursor == head {
+		t.Fatalf("expected a continuation, got %q", head)
+	}
+
+	reject := func(extra, token string) {
+		t.Helper()
+		input := fmt.Sprintf(`{"session_id":"s1"%s,"cursor":%q}`, extra, token)
+		r := SessionSteps(&Deps{Store: s, RunID: runID}).ParseAndExecute(t.Context(), input)
+		if !r.IsError {
+			t.Errorf("accepted %s", input)
+		}
+	}
+	reject(`,"start_step":0,"end_step":0`, "start")
+	reject(`,"start_step":0,"full":true`, "start")
+	reject(`,"end_step":0,"full":true`, "start")
+	reject(`,"start_step":-1,"end_step":0,"full":true`, "start")
+	reject(`,"start_step":1,"end_step":0,"full":true`, "start")
+	reject(`,"start_step":0,"end_step":1,"full":true`, cursor)
+	for _, bad := range []string{"end", "-1.0.x", "0.-1.x", "999.0.x", cursor + "x"} {
+		reject(args, bad)
+	}
+	// A late event, even at the same step, changes the range.
+	must(t, s.AppendEventAtStep(t.Context(), runID, "s1", 0, small("LATE")))
+	reject(args, cursor)
 }
 
 // Events that don't all fit stop before the first that doesn't, with a note
