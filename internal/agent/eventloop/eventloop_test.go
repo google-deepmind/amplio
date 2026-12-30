@@ -1117,6 +1117,52 @@ func TestEventLoop_ResumeOrphanToolCall(t *testing.T) {
 	}
 }
 
+// An ID-less provider can generate call_0 again on each turn. A previous
+// result must not satisfy a later call, even on a second recovery.
+func TestEventLoop_ResumeReusedToolCallID(t *testing.T) {
+	store, runID, registry := testSetup(t)
+	ctx := t.Context()
+	if err := store.CreateSession(ctx, db.SessionRecord{RunID: runID, SessionID: "agent", Status: db.SessionOngoing}); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := store.AdvanceStep(ctx, runID, "agent"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := event.ToolCall{ID: "call_0", Name: "bash", Arguments: "{}"}
+	turn := &event.AssistantEvent{ToolCalls: []event.ToolCall{call}}
+	if err := store.FinalizeStep(ctx, runID, "agent", 1, []event.Event{
+		turn, &event.ToolResultEvent{ToolCallID: call.ID, Content: "first"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendEventAtStep(ctx, runID, "agent", 2, turn); err != nil {
+		t.Fatal(err)
+	}
+	ag := newT(testCfg{RunID: runID, SessionID: "agent", Store: store, Registry: registry, LLM: turns()})
+	for range 2 {
+		sess, err := store.GetSession(ctx, runID, "agent")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ag.reconcileResume(ctx, sess); err != nil {
+			t.Fatal(err)
+		}
+		events, err := store.GetEvents(ctx, runID, "agent", db.EventFilter{Types: db.EventTypes(&event.ToolResultEvent{})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(events) != 2 || events[0].Step != 1 || events[1].Step != 2 {
+			t.Fatalf("want one result per step, got %+v", events)
+		}
+		first, last := events[0].Event.(*event.ToolResultEvent), events[1].Event.(*event.ToolResultEvent)
+		if first.ToolCallID != call.ID || first.Content != "first" || last.ToolCallID != call.ID || !last.IsError || !strings.Contains(last.Content, "interrupted") {
+			t.Fatalf("results = %+v, %+v, want original then interruption", first, last)
+		}
+	}
+}
+
 // Crash mid-LLM-call: the step was advanced but no AssistantEvent was written.
 // Resume must NOT double-advance — it calls the LLM at the existing call step.
 func TestEventLoop_ResumeMidLLM(t *testing.T) {

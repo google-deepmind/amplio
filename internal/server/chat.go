@@ -356,16 +356,12 @@ func (s *Server) projectChatBubbles(
 	rewrites map[int]db.ResponseRewriteRecord,
 	stale *staleVerdicts,
 ) []chatBubble {
-	// A tool call is "done" once any tool_result for its id exists in the session;
-	// errored if that result carried the tool's IsError flag.
-	completed := make(map[string]bool)
-	errored := make(map[string]bool)
+	// Presence means completed. The value records whether the tool failed.
+	errored := make(map[db.ToolCallKey]bool)
 	for _, rec := range recs {
 		if tr, ok := rec.Event.(*event.ToolResultEvent); ok {
-			completed[tr.ToolCallID] = true
-			if tr.IsError {
-				errored[tr.ToolCallID] = true
-			}
+			key := db.ToolCallKey{Step: rec.Step, ID: tr.ToolCallID}
+			errored[key] = errored[key] || tr.IsError
 		}
 	}
 
@@ -408,9 +404,10 @@ func (s *Server) projectChatBubbles(
 			}
 			tcs := make([]chatToolCall, 0, len(ev.ToolCalls))
 			for _, tc := range ev.ToolCalls {
+				failed, completed := errored[db.ToolCallKey{Step: rec.Step, ID: tc.ID}]
 				verb, detail := toolsummary.ToolChip(tc.Name, tc.Arguments)
 				tcs = append(tcs, chatToolCall{
-					ID: tc.ID, Name: tc.Name, Verb: verb, Completed: completed[tc.ID], Errored: errored[tc.ID], Detail: detail,
+					ID: tc.ID, Name: tc.Name, Verb: verb, Completed: completed, Errored: failed, Detail: detail,
 				})
 			}
 			// A rewrite exists only for conclusions, and only for a session whose
