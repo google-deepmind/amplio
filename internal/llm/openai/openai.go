@@ -312,9 +312,9 @@ func convertTools(tools []llm.ToolDef) []any {
 // Two shape mismatches are worth knowing about:
 //   - Images on a TOOL RESULT have nowhere to live: the OpenAI schema allows
 //     multi-part content on user messages only, and a `tool` message must carry
-//     a plain string. We therefore emit the tool result as text, then a
-//     follow-up user message carrying its images, which is the only portable
-//     encoding and is what other clients settled on too.
+//     a plain string. We therefore emit all consecutive tool results first,
+//     then a follow-up user message carrying any attached images, which keeps
+//     parallel tool results contiguous as strict servers require.
 //   - There is no is_error flag on a tool message; the error text in the result
 //     content is the whole signal.
 func convertMessages(req llm.Request) []any {
@@ -322,7 +322,8 @@ func convertMessages(req llm.Request) []any {
 	if req.SystemPrompt != "" {
 		out = append(out, map[string]any{"role": "system", "content": req.SystemPrompt})
 	}
-	for _, m := range req.Messages {
+	for i := 0; i < len(req.Messages); i++ {
+		m := req.Messages[i]
 		switch m.Role {
 		case llm.RoleSystem:
 			out = append(out, map[string]any{"role": "system", "content": m.Content})
@@ -336,7 +337,7 @@ func convertMessages(req llm.Request) []any {
 			if len(m.ToolCalls) > 0 {
 				callExtras := replayToolCallExtraFields(m.ProviderExtra)
 				calls := make([]any, 0, len(m.ToolCalls))
-				for i, tc := range m.ToolCalls {
+				for j, tc := range m.ToolCalls {
 					args := tc.Arguments
 					if strings.TrimSpace(args) == "" {
 						args = "{}" // a null/empty argument string is invalid JSON to strict servers
@@ -345,12 +346,12 @@ func convertMessages(req llm.Request) []any {
 						"id": tc.ID, "type": "function",
 						"function": map[string]any{"name": tc.Name, "arguments": args},
 					}
-					if i < len(callExtras) {
-						if len(callExtras[i].ProviderSpecificFields) > 0 {
-							call["provider_specific_fields"] = callExtras[i].ProviderSpecificFields
+					if j < len(callExtras) {
+						if len(callExtras[j].ProviderSpecificFields) > 0 {
+							call["provider_specific_fields"] = callExtras[j].ProviderSpecificFields
 						}
-						if len(callExtras[i].ExtraContent) > 0 {
-							call["extra_content"] = callExtras[i].ExtraContent
+						if len(callExtras[j].ExtraContent) > 0 {
+							call["extra_content"] = callExtras[j].ExtraContent
 						}
 					}
 					calls = append(calls, call)
@@ -359,11 +360,24 @@ func convertMessages(req llm.Request) []any {
 			}
 			out = append(out, msg)
 		case llm.RoleToolResult:
-			out = append(out, map[string]any{
-				"role": "tool", "tool_call_id": m.ToolCallID, "content": m.Content,
-			})
-			if len(m.Attachments) > 0 {
-				out = append(out, userMessage("", m.Attachments))
+			// OpenAI chat completions require all `tool` messages answering an
+			// assistant turn's parallel tool_calls to appear contiguously before
+			// any user message. Collect image attachments across the whole run
+			// and emit one trailing image-carrier user turn after all tool
+			// results (mirrors the Anthropic and Gemini providers).
+			var pendingAttachments []llm.Attachment
+			for ; i < len(req.Messages) && req.Messages[i].Role == llm.RoleToolResult; i++ {
+				tr := req.Messages[i]
+				out = append(out, map[string]any{
+					"role": "tool", "tool_call_id": tr.ToolCallID, "content": tr.Content,
+				})
+				if len(tr.Attachments) > 0 {
+					pendingAttachments = append(pendingAttachments, tr.Attachments...)
+				}
+			}
+			i-- // the outer loop's i++ re-advances past the last result
+			if len(pendingAttachments) > 0 {
+				out = append(out, userMessage("", pendingAttachments))
 			}
 		}
 	}
