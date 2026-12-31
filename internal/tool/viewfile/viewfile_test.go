@@ -16,6 +16,7 @@ package viewfile
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -313,5 +314,125 @@ func TestResolvePath(t *testing.T) {
 		if got := resolvePath(tc.cwd, tc.artifactDir, tc.in); got != tc.want {
 			t.Errorf("resolvePath(%q, %q, %q) = %q, want %q", tc.cwd, tc.artifactDir, tc.in, got, tc.want)
 		}
+	}
+}
+
+// bigLines returns n numbered lines ("line 1\n", ...) padded so the whole is
+// over maxReadBytes.
+func bigLines(t *testing.T, n int) string {
+	t.Helper()
+	var b strings.Builder
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&b, "line %d %s\n", i, strings.Repeat("x", 90))
+	}
+	if b.Len() <= maxReadBytes {
+		t.Fatalf("test file is %d bytes, not over maxReadBytes", b.Len())
+	}
+	return b.String()
+}
+
+func TestViewFile_TooLargeRange(t *testing.T) {
+	// The too-large error points at start_line/end_line, so a ranged view of
+	// an oversized file must work rather than repeat the same error.
+	const n = 90000
+	path := tmpFile(t, "big.log", bigLines(t, n))
+	vf := New(filepath.Dir(path), "")
+	pad := strings.Repeat("x", 90)
+
+	tests := []struct {
+		name string
+		args string
+		want []string
+		not  []string
+	}{
+		{
+			name: "start and end",
+			args: `"start_line":2,"end_line":3`,
+			want: []string{"(showing lines 2-3)\n", "   2: line 2 " + pad + "\n   3: line 3 " + pad + "\n"},
+			not:  []string{"line 1 ", "line 4 ", "file_fingerprint="},
+		},
+		{
+			name: "end only",
+			args: `"end_line":1`,
+			want: []string{"(showing lines 1-1)\n   1: line 1 "},
+			not:  []string{"line 2 "},
+		},
+		{
+			name: "end past EOF reports the total",
+			args: fmt.Sprintf(`"start_line":%d,"end_line":%d`, n-1, n+10),
+			want: []string{fmt.Sprintf("(showing lines %d-%d of %d)", n-1, n, n), fmt.Sprintf("%d: line %d ", n, n)},
+		},
+		{
+			name: "start only is capped",
+			args: `"start_line":10`,
+			want: []string{"  10: line 10 ", "[...truncated...]"},
+			not:  []string{"line 9 "},
+		},
+		{
+			name: "start past EOF",
+			args: fmt.Sprintf(`"start_line":%d`, n+1),
+			want: []string{fmt.Sprintf("file has only %d line(s)", n)},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := vf.ParseAndExecute(context.Background(),
+				`{"path":"`+filepath.Base(path)+`",`+tt.args+`}`)
+			if result.IsError {
+				t.Fatal(result.Content)
+			}
+			got := result.Content
+			if len(got) > maxOutputBytes+100 {
+				t.Errorf("output is %d bytes, over the cap", len(got))
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("missing %q in output starting:\n%.300s", w, got)
+				}
+			}
+			for _, w := range tt.not {
+				if strings.Contains(got, w) {
+					t.Errorf("unexpected %q in output starting:\n%.300s", w, got)
+				}
+			}
+		})
+	}
+}
+
+func TestViewFile_TooLargeRangeLongLineNoTrailingNewline(t *testing.T) {
+	// A line longer than the read buffer is shown whole, and a last line
+	// without a newline still counts.
+	long := strings.Repeat("y", 10000)
+	path := tmpFile(t, "big.log", bigLines(t, 90000)+long)
+	vf := New(filepath.Dir(path), "")
+	result := vf.ParseAndExecute(context.Background(),
+		`{"path":"`+filepath.Base(path)+`","start_line":90001,"end_line":90001}`)
+	if result.IsError {
+		t.Fatal(result.Content)
+	}
+	want := "(showing lines 90001-90001 of 90001)\n90001: " + long + "\n"
+	if !strings.HasSuffix(result.Content, want) {
+		t.Errorf("got output ending:\n%q", result.Content[max(0, len(result.Content)-200):])
+	}
+}
+
+func TestViewFile_TooLargeRangeRefusals(t *testing.T) {
+	big := bigLines(t, 90000)
+	tests := []struct {
+		name, content, args, want string
+	}{
+		{"anchors forced on", big, `"start_line":1,"end_line":3,"show_anchors":true`, "too large for anchors"},
+		{"start after end", big, `"start_line":5,"end_line":3`, "start_line=5 > end_line=3"},
+		{"binary", "\x00" + big, `"start_line":1,"end_line":3`, "binary file"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := tmpFile(t, "big.bin", tt.content)
+			result := New(filepath.Dir(path), "").ParseAndExecute(context.Background(),
+				`{"path":"`+filepath.Base(path)+`",`+tt.args+`}`)
+			if !result.IsError || !strings.Contains(result.Content, tt.want) {
+				t.Errorf("want error containing %q, got IsError=%v: %.200s", tt.want, result.IsError, result.Content)
+			}
+		})
 	}
 }

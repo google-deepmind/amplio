@@ -16,9 +16,14 @@
 package viewfile
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -180,13 +185,22 @@ func viewText(path string, size int64, startLine, endLine *int, showAnchors *boo
 	// Refuse to read an arbitrarily large file into memory. The output is capped
 	// (maxOutputBytes) but only AFTER reading + line-splitting the whole file, so
 	// without this guard a multi-hundred-MB file would be slurped and split
-	// before anything is truncated. Anchoring also requires the full content, so
-	// there's no partial-read shortcut — refuse and point at the range params.
+	// before anything is truncated. A ranged view streams just the lines it needs
+	// instead; anchoring requires the full content, so it is refused.
 	if size > maxReadBytes {
-		return &tool.Result{
-			Content: fmt.Sprintf("Error: file too large to view (%d bytes, max %d). Use start_line/end_line to view a slice, or read it with a bash tool.", size, maxReadBytes),
-			IsError: true,
-		}, nil
+		if showAnchors != nil && *showAnchors {
+			return &tool.Result{
+				Content: fmt.Sprintf("Error: file too large for anchors (%d bytes, max %d). Omit show_anchors and use start_line/end_line to view a slice, or read it with a bash tool.", size, maxReadBytes),
+				IsError: true,
+			}, nil
+		}
+		if startLine == nil && endLine == nil {
+			return &tool.Result{
+				Content: fmt.Sprintf("Error: file too large to view (%d bytes, max %d). Use start_line/end_line to view a slice, or read it with a bash tool.", size, maxReadBytes),
+				IsError: true,
+			}, nil
+		}
+		return viewLargeSlice(path, startLine, endLine)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -275,15 +289,101 @@ func viewText(path string, size int64, startLine, endLine *int, showAnchors *boo
 		}
 	}
 
-	content := b.String()
-	if len(content) > maxOutputBytes {
-		// Back the cut off to a UTF-8 boundary so we never emit a split rune
-		// (the rendered text is frequently non-ASCII source code/prose).
-		cut := maxOutputBytes
-		for cut > 0 && !utf8.RuneStart(content[cut]) {
-			cut--
-		}
-		content = content[:cut] + "\n[...truncated...]"
+	return &tool.Result{Content: capOutput(b.String())}, nil
+}
+
+// capOutput truncates rendered text to maxOutputBytes.
+func capOutput(content string) string {
+	if len(content) <= maxOutputBytes {
+		return content
 	}
-	return &tool.Result{Content: content}, nil
+	// Back the cut off to a UTF-8 boundary so we never emit a split rune
+	// (the rendered text is frequently non-ASCII source code/prose).
+	cut := maxOutputBytes
+	for cut > 0 && !utf8.RuneStart(content[cut]) {
+		cut--
+	}
+	return content[:cut] + "\n[...truncated...]"
+}
+
+// viewLargeSlice renders a line range of a file too large to read whole. It
+// reads only up to the last requested line (or until the rendered output
+// passes maxOutputBytes), so memory stays bounded by the output cap. Lines are
+// shown without anchors. The total line count is reported only when the read
+// reached the end of the file.
+func viewLargeSlice(path string, startLine, endLine *int) (*tool.Result, error) {
+	start, end := 1, math.MaxInt
+	if startLine != nil {
+		start = max(*startLine, 1)
+	}
+	if endLine != nil {
+		end = *endLine
+	}
+	if start > end {
+		return &tool.Result{
+			Content: fmt.Sprintf("Error: start_line=%d > end_line=%d.", start, end),
+			IsError: true,
+		}, nil
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return &tool.Result{Content: fmt.Sprintf("Error: %s", err), IsError: true}, nil
+	}
+	defer f.Close()
+	r := bufio.NewReader(f)
+
+	// Binary detection: NUL byte in first 8KB, as for a whole-file view.
+	probe, _ := r.Peek(8192)
+	if bytes.IndexByte(probe, 0) >= 0 {
+		return &tool.Result{
+			Content: fmt.Sprintf("Error: %s appears to be a binary file.", path),
+			IsError: true,
+		}, nil
+	}
+
+	var body strings.Builder
+	lineNo, last := 1, 0
+	atLineStart, atEOF := true, false
+	for lineNo <= end && body.Len() <= maxOutputBytes {
+		// ReadSlice returns a long line in buffer-sized fragments.
+		frag, err := r.ReadSlice('\n')
+		if err != nil && !errors.Is(err, bufio.ErrBufferFull) && !errors.Is(err, io.EOF) {
+			return &tool.Result{Content: fmt.Sprintf("Error: %s", err), IsError: true}, nil
+		}
+		if len(frag) > 0 {
+			if lineNo >= start {
+				if atLineStart {
+					fmt.Fprintf(&body, "%4d: ", lineNo)
+					last = lineNo
+				}
+				body.Write(frag)
+			}
+			atLineStart = frag[len(frag)-1] == '\n'
+			if atLineStart {
+				lineNo++
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			atEOF = true
+			break
+		}
+	}
+
+	if atEOF {
+		total := lineNo - 1
+		if !atLineStart {
+			total++ // last line has no trailing newline
+		}
+		if last == 0 {
+			return &tool.Result{
+				Content: fmt.Sprintf("Note: requested start_line=%d but file has only %d line(s).", start, total),
+			}, nil
+		}
+		if !atLineStart {
+			body.WriteByte('\n')
+		}
+		return &tool.Result{Content: capOutput(fmt.Sprintf("File: %s (showing lines %d-%d of %d)\n", path, start, last, total) + body.String())}, nil
+	}
+	return &tool.Result{Content: capOutput(fmt.Sprintf("File: %s (showing lines %d-%d)\n", path, start, last) + body.String())}, nil
 }
