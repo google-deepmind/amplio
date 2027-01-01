@@ -110,12 +110,23 @@ func expandArtifactDir(artifactDir, path string) string {
 	if artifactDir == "" {
 		return path
 	}
-	for _, tok := range []string{"${" + envArtifactDir + "}", "$" + envArtifactDir} {
-		if rest, ok := strings.CutPrefix(path, tok); ok {
-			return artifactDir + rest
-		}
+	if rest, ok := strings.CutPrefix(path, "${"+envArtifactDir+"}"); ok {
+		return artifactDir + rest
+	}
+	// As in a shell, the bare form's name runs to the first character that
+	// can't be part of a variable name: $AMPLIO_ARTIFACT_DIR2 is another variable.
+	if rest, ok := strings.CutPrefix(path, "$"+envArtifactDir); ok && !startsWithNameChar(rest) {
+		return artifactDir + rest
 	}
 	return path
+}
+
+func startsWithNameChar(s string) bool {
+	if s == "" {
+		return false
+	}
+	c := s[0]
+	return c == '_' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 }
 
 func execute(cwd, artifactDir string, params *Params) (*tool.Result, error) {
