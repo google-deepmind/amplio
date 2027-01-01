@@ -306,6 +306,11 @@ func TestResolvePath(t *testing.T) {
 		{"/work/dir", art, "$AMPLIO_ARTIFACT_DIR", art},
 		// Only a PREFIX match counts — mid-path or unrelated vars are untouched.
 		{"/work/dir", art, "sub/$AMPLIO_ARTIFACT_DIR/x", "/work/dir/sub/$AMPLIO_ARTIFACT_DIR/x"},
+		{"/work/dir", art, "$AMPLIO_ARTIFACT_DIR2/x", "/work/dir/$AMPLIO_ARTIFACT_DIR2/x"},
+		{"/work/dir", art, "$AMPLIO_ARTIFACT_DIR_OLD/x", "/work/dir/$AMPLIO_ARTIFACT_DIR_OLD/x"},
+		{"/work/dir", art, "$AMPLIO_ARTIFACT_DIRX", "/work/dir/$AMPLIO_ARTIFACT_DIRX"},
+		{"/work/dir", art, "${AMPLIO_ARTIFACT_DIR}2/x", art + "2/x"},
+		{"/work/dir", art, "$AMPLIO_ARTIFACT_DIR.bak", art + ".bak"},
 		// No run context (artifactDir=="") leaves the token literal (then joined).
 		{"/work/dir", "", "$AMPLIO_ARTIFACT_DIR/x", "/work/dir/$AMPLIO_ARTIFACT_DIR/x"},
 	}

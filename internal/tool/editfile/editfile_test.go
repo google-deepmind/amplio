@@ -387,3 +387,23 @@ func TestAtomicWriteConcurrent(t *testing.T) {
 		t.Errorf("temporary files remain after writes: %v", entries)
 	}
 }
+
+func TestExpandArtifactDir(t *testing.T) {
+	const art = "/data/artifacts/run7"
+	cases := []struct{ in, want string }{
+		{"$AMPLIO_ARTIFACT_DIR/plan.md", art + "/plan.md"},
+		{"${AMPLIO_ARTIFACT_DIR}/plan.md", art + "/plan.md"},
+		{"$AMPLIO_ARTIFACT_DIR", art},
+		{"$AMPLIO_ARTIFACT_DIR.bak", art + ".bak"},
+		{"${AMPLIO_ARTIFACT_DIR}2/x", art + "2/x"},
+		// A longer variable name is another variable, not this one plus a suffix.
+		{"$AMPLIO_ARTIFACT_DIR2/x", "$AMPLIO_ARTIFACT_DIR2/x"},
+		{"$AMPLIO_ARTIFACT_DIR_OLD/x", "$AMPLIO_ARTIFACT_DIR_OLD/x"},
+		{"sub/$AMPLIO_ARTIFACT_DIR/x", "sub/$AMPLIO_ARTIFACT_DIR/x"},
+	}
+	for _, tc := range cases {
+		if got := expandArtifactDir(art, tc.in); got != tc.want {
+			t.Errorf("expandArtifactDir(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
