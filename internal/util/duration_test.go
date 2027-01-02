@@ -34,9 +34,15 @@ func TestDuration(t *testing.T) {
 	}
 	for d, want := range map[time.Duration]string{
 		7 * 24 * time.Hour: "7d", 36 * time.Hour: "1d12h", 90 * time.Minute: "1h30m", 45 * time.Second: "45s", time.Minute: "1m",
+		500 * time.Millisecond: "500ms", time.Minute + 500*time.Millisecond: "1m500ms",
+		24*time.Hour + 1500*time.Millisecond: "1d1s500ms", time.Hour + time.Microsecond: "1h1µs",
 	} {
 		if got := FormatDuration(d); got != want {
 			t.Errorf("FormatDuration(%v) = %q; want %q", d, got, want)
+		}
+		// What it renders reads back as the same duration.
+		if back, err := ParseDuration(FormatDuration(d)); err != nil || back != d {
+			t.Errorf("ParseDuration(FormatDuration(%v)) = %v, %v", d, back, err)
 		}
 	}
 }

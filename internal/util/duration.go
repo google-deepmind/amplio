@@ -49,7 +49,8 @@ func ParseDuration(s string) (time.Duration, error) {
 }
 
 // FormatDuration renders d in the units ParseDuration reads, largest first and
-// without zero parts: "7d", "1d12h", "1h30m", "45s".
+// without zero parts: "7d", "1d12h", "1h30m", "45s". A part under a second ends
+// it in Go's own units ("1m500ms"), so the result reads back as d exactly.
 func FormatDuration(d time.Duration) string {
 	if d <= 0 {
 		return "0s"
@@ -64,8 +65,8 @@ func FormatDuration(d time.Duration) string {
 			d -= n * u.size
 		}
 	}
-	if b.Len() == 0 {
-		return d.String() // under a second
+	if d > 0 {
+		b.WriteString(d.String()) // the part under a second: "500ms", "1.5µs"
 	}
 	return b.String()
 }
