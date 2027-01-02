@@ -80,6 +80,8 @@ func TestForm_Rejects(t *testing.T) {
 	}{
 		{Form{Every: 30 * time.Second}, "at most every 1m"},
 		{Form{Every: 90 * time.Second}, "whole minutes"},
+		// The interval is named as given, not rounded down to a whole minute.
+		{Form{Every: time.Minute + 500*time.Millisecond}, "interval 1m500ms: use whole minutes"},
 		{Form{Every: time.Hour, Ends: time.Hour, Times: 2}, "not both"},
 		{Form{Every: time.Hour, Ends: 30 * time.Minute}, "before its first tick"},
 		{Form{Every: time.Hour, Times: -1}, "negative"},
